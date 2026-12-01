@@ -159,20 +159,16 @@ def apply(metric):
             "npu_real_time_power": "power_draw",
         },
         "amd_rocm_smi": {"temperature_sensor_edge": "temperature_gpu"},
-		"brsmi": {
-			"utilization_spc": "utilization_gpu",
-			"power_draw": "power_draw",
-		},
+        "brsmi": {
+            "utilization_spc": "utilization_gpu",
+            "power": "power_draw",
+        },
         "vasmi": {"aic_power": "power_draw"},
     }
     for source, target in mappings.get(collector, {}).items():
         value = metric.fields.get(source)
         if value != None:
             metric.fields[target] = value
-    if collector == "brsmi" and metric.fields.get("power_draw") == None:
-        value = metric.fields.get("power")
-        if value != None:
-            metric.fields["power_draw"] = value
     if collector == "xpusmi":
         used = metric.fields.get("memory_used")
         total = metric.fields.get("memory_total")
