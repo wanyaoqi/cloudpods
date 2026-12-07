@@ -201,9 +201,9 @@ def apply(metric):
 '''`
 
 func buildGpuNormalizeSource(agentPrefix bool) string {
-	prefix := "unified"
+	prefix := ""
 	if agentPrefix {
-		prefix = "agent_unified"
+		prefix = "agent"
 	}
 
 	return fmt.Sprintf(gpuNormalizeSource, prefix)
