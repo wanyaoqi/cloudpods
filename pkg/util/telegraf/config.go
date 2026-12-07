@@ -148,7 +148,9 @@ func gpuCollectorTagpass() string {
 	return `{ collector = [` + strings.Join(values, ", ") + `] }`
 }
 
-const gpuNormalizeSource = `'''
+var gpuNormalizeSource = `'''
+UNIFIED = ["utilization_gpu", "utilization_memory", "temperature_gpu", "power_draw"]
+
 def apply(metric):
     collector = metric.tags.get("collector")
     mappings = {
@@ -165,24 +167,54 @@ def apply(metric):
         },
         "vasmi": {"aic_power": "power_draw"},
     }
+
+    unified = {}
+
     for source, target in mappings.get(collector, {}).items():
         value = metric.fields.get(source)
         if value != None:
-            metric.fields[target] = value
+            unified[target] = value
+
     if collector == "xpusmi":
         used = metric.fields.get("memory_used")
         total = metric.fields.get("memory_total")
         if used != None and total != None and total != 0:
-            metric.fields["utilization_memory"] = used * 100.0 / total
-    return metric
+            unified["utilization_memory"] = used * 100.0 / total
+
+    for name in UNIFIED:
+        if name not in unified:
+            value = metric.fields.get(name)
+            if value != None:
+                unified[name] = value
+
+    if len(unified) == 0:
+        return metric
+
+    out = Metric("%s")
+    out.time = metric.time
+    for k, v in metric.tags.items():
+        out.tags[k] = v
+    for k, v in unified.items():
+        out.fields[k] = v
+
+    return [metric, out]
 '''`
 
-func GpuProcessorSection() ConfigSection {
+func buildGpuNormalizeSource(agentPrefix bool) string {
+	prefix := "unified"
+	if agentPrefix {
+		prefix = "agent_unified"
+	}
+
+	return fmt.Sprintf(gpuNormalizeSource, prefix)
+}
+
+func GpuProcessorSection(agentPrefix bool) ConfigSection {
 	return ConfigSection{Name: "processors.starlark", Array: true, Options: []ConfigOption{
 		{Key: "alias", Value: "gpu_metrics_normalize"},
 		{Key: "order", Value: 1},
 		{Key: "tagpass", Value: gpuCollectorTagpass(), RawValue: true},
-		{Key: "source", Value: gpuNormalizeSource, RawValue: true},
+		{Key: "source", Value: buildGpuNormalizeSource(agentPrefix), RawValue: true},
 	}}
 }
 
@@ -244,7 +276,7 @@ func AnsibleVars() map[string]interface{} {
 				`alias = "gpu_metrics_normalize"`,
 				`order = 1`,
 				`tagpass = ` + gpuCollectorTagpass(),
-				`source = ` + gpuNormalizeSource,
+				`source = ` + buildGpuNormalizeSource(true),
 			},
 		}},
 	}
@@ -310,7 +342,7 @@ func Render(profile string, tags []map[string]string, url, logfile string) (stri
 		}
 		config.Inputs = append(config.Inputs, section)
 	}
-	config.Processors = append(config.Processors, GpuProcessorSection())
+	config.Processors = append(config.Processors, GpuProcessorSection(true))
 	return RenderConfig(config)
 }
 

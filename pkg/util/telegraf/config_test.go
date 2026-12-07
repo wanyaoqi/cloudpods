@@ -70,7 +70,9 @@ func TestGPUProfilesHaveCollectorTagsAndProcessor(t *testing.T) {
 	for _, want := range []string{
 		"[[processors.starlark]]", `tagpass = { collector = ["nvidia_smi"`,
 		`"hbm_usage_rate": "utilization_memory"`, `"aic_power": "power_draw"`,
-		`metric.fields["utilization_memory"] = used * 100.0 / total`,
+		`normalized.name = "agent"`, `normalized.fields.clear()`,
+		`normalized.fields["utilization_memory"] = used * 100.0 / total`,
+		`return [metric, normalized]`,
 	} {
 		if !strings.Contains(conf, want) {
 			t.Errorf("rendered GPU config missing %q", want)
