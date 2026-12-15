@@ -19,11 +19,6 @@ import (
 	"fmt"
 
 	"yunion.io/x/jsonutils"
-	"yunion.io/x/pkg/errors"
-	"yunion.io/x/pkg/util/netutils"
-	"yunion.io/x/pkg/utils"
-	"yunion.io/x/sqlchemy"
-
 	api "yunion.io/x/onecloud/pkg/apis/compute"
 	"yunion.io/x/onecloud/pkg/cloudcommon/db"
 	"yunion.io/x/onecloud/pkg/cloudcommon/db/lockman"
@@ -34,6 +29,10 @@ import (
 	"yunion.io/x/onecloud/pkg/mcclient"
 	"yunion.io/x/onecloud/pkg/mcclient/auth"
 	"yunion.io/x/onecloud/pkg/mcclient/modules/scheduler"
+	"yunion.io/x/pkg/errors"
+	"yunion.io/x/pkg/util/netutils"
+	"yunion.io/x/pkg/utils"
+	"yunion.io/x/sqlchemy"
 )
 
 func (self *SGuest) PerformConvert(
@@ -197,6 +196,10 @@ func (self *SGuest) createConvertedServer(ctx context.Context, userCred mcclient
 		createInput.Hostname = self.Hostname
 	}
 
+	gns, err := self.GetNetworks("")
+	if err != nil {
+		return nil, nil, errors.Wrap(err, "GetNetworks")
+	}
 	if self.Hypervisor == api.HYPERVISOR_ESXI {
 		// change drivers so as to bootable in KVM
 		for i := range createInput.Disks {
@@ -206,10 +209,6 @@ func (self *SGuest) createConvertedServer(ctx context.Context, userCred mcclient
 			createInput.Disks[i].Format = ""
 			createInput.Disks[i].Backend = ""
 			createInput.Disks[i].Medium = ""
-		}
-		gns, err := self.GetNetworks("")
-		if err != nil {
-			return nil, nil, errors.Wrap(err, "GetNetworks")
 		}
 		for i := range createInput.Networks {
 			if createInput.Networks[i].Driver != "e1000" && createInput.Networks[i].Driver != "vmxnet3" {
@@ -222,6 +221,15 @@ func (self *SGuest) createConvertedServer(ctx context.Context, userCred mcclient
 		}
 		createInput.Vdi = api.VM_VDI_PROTOCOL_VNC
 	} else {
+		for i := range createInput.Networks {
+			if createInput.Networks[i].Driver == "vfio-pci" {
+				createInput.Networks[i].Driver = "virtio"
+			}
+			createInput.Networks[i].Network = ""
+			createInput.Networks[i].Wire = ""
+			createInput.Networks[i].Mac = gns[i].MacAddr
+			createInput.Networks[i].Address = gns[i].IpAddr
+		}
 		createInput.Disks[0].ImageId = ""
 	}
 
