@@ -15,13 +15,13 @@
 package qemu_kvm
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
 	"yunion.io/x/log"
 	"yunion.io/x/pkg/errors"
 
+	computeapi "yunion.io/x/onecloud/pkg/apis/compute"
 	"yunion.io/x/onecloud/pkg/hostman/diskutils/fsutils"
 	"yunion.io/x/onecloud/pkg/hostman/diskutils/fsutils/driver"
 	"yunion.io/x/onecloud/pkg/hostman/guestfs/fsdriver"
@@ -32,6 +32,7 @@ import (
 )
 
 type LocalDiskDriver struct {
+	diskPath      string
 	partitions    []fsdriver.IDiskPartition
 	lvmPartitions []fsdriver.IDiskPartition
 }
@@ -44,21 +45,34 @@ func NewLocalDiskDriver() *LocalDiskDriver {
 }
 
 func (d *LocalDiskDriver) Connect(desc *apis.GuestDesc, diskId string) error {
-	out, err := procutils.NewCommand("sh", "-c", "cat /proc/partitions | grep -v name | awk '{print $4}'").Output()
+	d.partitions = nil
+	d.lvmPartitions = nil
+	d.diskPath = ""
+	if desc != nil && desc.Hypervisor == computeapi.HYPERVISOR_BAREMETAL {
+		if len(desc.Disks) == 0 || desc.Disks[0] == nil || desc.Disks[0].Path == "" {
+			return errors.Error("baremetal root disk path is missing")
+		}
+		d.diskPath = desc.Disks[0].Path
+	}
+	cmd := procutils.NewCommand("lsblk", "-nrpo", "PATH")
+	if d.diskPath != "" {
+		cmd = procutils.NewCommand("lsblk", "-nrpo", "PATH", d.diskPath)
+	}
+	out, err := cmd.Output()
 	if err != nil {
-		return errors.Wrap(err, "cat proc partitions")
+		return errors.Wrap(err, "list local disk devices")
 	}
 	lines := strings.Split(string(out), "\n")
 	partDevs := make([]string, 0)
 	for _, line := range lines {
 		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "sd") {
+		if strings.HasPrefix(line, "/dev/sd") || strings.HasPrefix(line, "/dev/nvme") || strings.HasPrefix(line, "/dev/vd") {
 			partDevs = append(partDevs, line)
 		}
 	}
 	sortPartDevs := stringutils2.NewSortedStrings(partDevs)
 	for _, partDev := range sortPartDevs {
-		part := kvmpart.NewKVMGuestDiskPartition(fmt.Sprintf("/dev/%s", partDev), "", false)
+		part := kvmpart.NewKVMGuestDiskPartition(partDev, "", false)
 		d.partitions = append(d.partitions, part)
 		log.Infof("found part dev %s", part.GetPartDev())
 	}
@@ -92,10 +106,13 @@ func (d *LocalDiskDriver) Zerofree() {
 func (d *LocalDiskDriver) ResizePartition(diskId string, rootPartDev string) error {
 	fsutilDriver := fsutils.NewFsutilDriver(driver.NewProcDriver())
 	log.Infof("ResizePartition disk id %s", diskId)
+	if d.diskPath != "" {
+		return fsutilDriver.ResizeRootFs(d.diskPath, rootPartDev)
+	}
 	if len(diskId) > 0 {
 		return fsutilDriver.ResizeDiskWithDiskId(diskId, rootPartDev, false)
 	}
-	return fsutilDriver.ResizeDiskFs("/dev/sda", 0, false)
+	return fsutilDriver.ResizeDiskWithDevice("/dev/sda", rootPartDev, false)
 }
 
 func (d *LocalDiskDriver) FormatPartition(fs, uuid string, features *apis.FsFeatures) error {
@@ -152,6 +169,9 @@ func (d *LocalDiskDriver) ResizeFs(req *apis.ResizeFsParams) (*apis.Empty, error
 	var diskId string
 	if req.DiskInfo != nil {
 		diskId = req.DiskInfo.DiskId
+		if req.DiskInfo.Path != "" && d.diskPath != "" && req.DiskInfo.Path != d.diskPath {
+			return nil, errors.Error("resize disk path differs from connected root disk")
+		}
 	}
 	return fsutils.ResizeFs(d, diskId)
 }

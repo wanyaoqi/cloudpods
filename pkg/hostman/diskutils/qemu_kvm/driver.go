@@ -58,7 +58,8 @@ var (
 
 	RUN_ON_HOST_ROOT_PATH = "/opt/cloud/host-deployer"
 
-	DEPLOY_ISO = "/opt/cloud/host-deployer/host_deployer_v1.iso"
+	DEPLOY_ISO    = "/opt/cloud/host-deployer/host_deployer_v1.iso"
+	DEPLOY_TAR_GZ = "/opt/cloud/host-deployer/host_deployer_v1.tar.gz"
 	// DEPLOYER_BIN    = "/opt/yunion/bin/host-deployer --common-config-file /opt/yunion/common.conf --config /opt/yunion/host.conf"
 	DEPLOYER_BIN       = "/opt/yunion/bin/host-deployer --config /opt/yunion/host.conf"
 	DEPLOY_PARAMS_FILE = "/deploy_params"
@@ -426,91 +427,78 @@ func singleQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// buildSshFilePutContentCmd builds the command writing content to filePath on
-// the remote shell. The heredoc delimiter is quoted, so the content stays
-// literal data and shell expansions ($(...), backticks, $VAR) inside it are
-// not evaluated.
-func buildSshFilePutContentCmd(filePath, content string) string {
-	return fmt.Sprintf("cat << 'EOF' > %s\n%s\nEOF", filePath, content)
+func putFileContentOverSSH(client *ssh.Client, filePath, content string) error {
+	_, err := client.RunWithInput(strings.NewReader(content), fmt.Sprintf("cat > %s", singleQuote(filePath)))
+	return err
 }
 
 func (d *QemuKvmDriver) sshFilePutContent(params interface{}, filePath string) error {
 	jcontent := jsonutils.Marshal(params).String()
-	cmd := buildSshFilePutContentCmd(filePath, jcontent)
-	out, err := d.sshRun(cmd)
+	err := putFileContentOverSSH(d.sshClient, filePath, jcontent)
 	if err != nil {
-		return errors.Wrapf(err, "sshFilePutContent %s", out)
+		return errors.Wrap(err, "sshFilePutContent")
 	}
 	return nil
 }
 
 func (d *QemuKvmDriver) DeployGuestfs(req *apis.DeployParams) (*apis.DeployGuestFsResponse, error) {
-	defer func() {
-		logStr, _ := d.sshRun("test -f /log && cat /log")
-		log.Infof("DeployGuestfs log: %v", strings.Join(logStr, "\n"))
-	}()
+	return DeployGuestFsOverSSH(d.sshClient, req)
+}
 
-	err := d.sshFilePutContent(req, DEPLOY_PARAMS_FILE)
-	if err != nil {
-		return nil, errors.Wrap(err, "DeployGuestfs ssh copy deploy params")
-	}
-
-	cmd := fmt.Sprintf("%s --deploy-action deploy_guest_fs --deploy-params-file %s", DEPLOYER_BIN, DEPLOY_PARAMS_FILE)
-	out, err := d.sshRun(cmd)
-	if err != nil {
-		return nil, errors.Wrapf(err, "run deploy_guest_fs failed %s", out)
-	}
-	log.Infof("DeployGuestfs log: %s", strings.Join(out, "\n"))
-
-	errStrs, err := d.sshRun("test -f /error && cat /error || true")
-	if err != nil {
-		return nil, errors.Wrapf(err, "ssh gather errors failed")
-	}
-	log.Infof("deploy error str %v", errStrs)
-	var retErr error = nil
-	if len(errStrs[0]) > 0 {
-		retErr = errors.Errorf("%s", errStrs[0])
-	}
-
-	responseStrs, err := d.sshRun("test -f /response && cat /response || true")
-	if err != nil {
-		return nil, errors.Wrapf(err, "ssh gather errors failed")
-	}
-	log.Infof("deploy response str %v", responseStrs)
-	var res = new(apis.DeployGuestFsResponse)
-	if len(responseStrs[0]) > 0 {
-		err := json.Unmarshal([]byte(responseStrs[0]), res)
-		if err != nil {
-			return nil, errors.Wrapf(err, "failed unmarshal deploy response %s", responseStrs[0])
-		}
-	}
-
-	return res, retErr
+// DeployGuestFsOverSSH runs guest filesystem deployment in a prepared remote ramfs.
+func DeployGuestFsOverSSH(client *ssh.Client, req *apis.DeployParams) (*apis.DeployGuestFsResponse, error) {
+	res := new(apis.DeployGuestFsResponse)
+	err := runHostDeployerOverSSH(client, "deploy_guest_fs", req, res)
+	return res, err
 }
 
 func (d *QemuKvmDriver) ResizeFs(req *apis.ResizeFsParams) (*apis.Empty, error) {
+	return ResizeFsOverSSH(d.sshClient, req)
+}
+
+// ResizeFsOverSSH runs filesystem resizing in a prepared remote ramfs.
+func ResizeFsOverSSH(client *ssh.Client, req *apis.ResizeFsParams) (*apis.Empty, error) {
+	res := new(apis.Empty)
+	err := runHostDeployerOverSSH(client, "resize_fs", req, res)
+	return res, err
+}
+
+func runHostDeployerOverSSH(client *ssh.Client, action string, params, response interface{}) error {
+	if _, err := client.Run("rm -f /error /response /log"); err != nil {
+		return errors.Wrap(err, "clear previous deploy results")
+	}
 	defer func() {
-		logStr, _ := d.sshRun("test -f /log && cat /log")
-		log.Infof("ResizeFs log: %v", strings.Join(logStr, "\n"))
+		logStr, err := client.Run("test -f /log && cat /log")
+		if err == nil {
+			log.Infof("%s remote log: %s", action, strings.Join(logStr, "\n"))
+		}
 	}()
-
-	params, _ := json.Marshal(req)
-	cmd := fmt.Sprintf("%s --deploy-action resize_fs --deploy-params %s", DEPLOYER_BIN, singleQuote(string(params)))
-	out, err := d.sshRun(cmd)
+	if err := putFileContentOverSSH(client, DEPLOY_PARAMS_FILE, jsonutils.Marshal(params).String()); err != nil {
+		return errors.Wrap(err, "copy deploy params")
+	}
+	cmd := fmt.Sprintf("%s --deploy-action %s --deploy-params-file %s", DEPLOYER_BIN, action, DEPLOY_PARAMS_FILE)
+	out, err := client.Run(cmd)
 	if err != nil {
-		return nil, errors.Wrapf(err, "run resize_fs failed %s", out)
+		return errors.Wrapf(err, "run %s failed: %s", action, strings.Join(out, "\n"))
 	}
-	log.Infof("ResizeFs log: %s", strings.Join(out, "\n"))
-
-	errStrs, err := d.sshRun("test -f /error && cat /error || true")
+	log.Infof("%s log: %s", action, strings.Join(out, "\n"))
+	errStrs, err := client.Run("test -f /error && cat /error || true")
 	if err != nil {
-		return nil, errors.Wrapf(err, "ssh gather errors failed")
+		return errors.Wrap(err, "read deploy error")
 	}
-	var retErr error = nil
-	if len(errStrs[0]) > 0 {
-		retErr = errors.Errorf("%s", errStrs[0])
+	if errText := strings.TrimSpace(strings.Join(errStrs, "\n")); errText != "" {
+		return errors.Errorf("remote %s failed: %s", action, errText)
 	}
-	return new(apis.Empty), retErr
+	responseStrs, err := client.Run("test -f /response && cat /response || true")
+	if err != nil {
+		return errors.Wrap(err, "read deploy response")
+	}
+	if responseText := strings.TrimSpace(strings.Join(responseStrs, "\n")); responseText != "" {
+		if err := json.Unmarshal([]byte(responseText), response); err != nil {
+			return errors.Wrap(err, "unmarshal deploy response")
+		}
+	}
+	return nil
 }
 
 func (d *QemuKvmDriver) FormatFs(req *apis.FormatFsParams) (*apis.Empty, error) {

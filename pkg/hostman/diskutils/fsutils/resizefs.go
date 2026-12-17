@@ -138,3 +138,43 @@ func (d *SFsutilDriver) GetDevUuid(dev string) (map[string]string, error) {
 	}
 	return map[string]string{}, nil
 }
+
+// ResizeRootFs keeps the existing partition boundaries and expands the root
+// filesystem and its LVM backing device within the selected physical disk.
+func (d *SFsutilDriver) ResizeRootFs(diskPath, rootPartDev string) error {
+	if rootPartDev == "" {
+		return errors.Error("root filesystem device is missing")
+	}
+	diskDevices, err := d.Exec("lsblk", "-nrpo", "PATH", diskPath)
+	if err != nil {
+		return errors.Wrapf(err, "list devices on %s", diskPath)
+	}
+	ancestors, err := d.Exec("lsblk", "-snrpo", "PATH", rootPartDev)
+	if err != nil {
+		return errors.Wrapf(err, "find backing devices of %s", rootPartDev)
+	}
+	devices := make(map[string]bool)
+	for _, device := range strings.Fields(string(diskDevices)) {
+		devices[device] = true
+	}
+	// A root LV also appears under the disk. Select its physical backing
+	// partition so that pvresize runs before extending the root LV.
+	for _, device := range strings.Fields(string(ancestors)) {
+		if !devices[device] {
+			continue
+		}
+		fsType := d.GetFsFormat(device)
+		if fsType == "LVM2_member" {
+			return d.resizeDeviceFs(device, fsType, rootPartDev, false, true)
+		}
+	}
+	rootDevices, err := d.Exec("lsblk", "-dnrpo", "PATH", rootPartDev)
+	if err != nil {
+		return errors.Wrapf(err, "resolve root filesystem device %s", rootPartDev)
+	}
+	rootDevice := strings.TrimSpace(string(rootDevices))
+	if !devices[rootDevice] {
+		return errors.Errorf("root filesystem %s does not belong to %s", rootPartDev, diskPath)
+	}
+	return d.resizeDeviceFs(rootPartDev, "", rootPartDev, false, true)
+}

@@ -20,16 +20,14 @@ import (
 	"strings"
 
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
-
 	"yunion.io/x/log"
-	"yunion.io/x/pkg/errors"
-
 	computeapi "yunion.io/x/onecloud/pkg/apis/compute"
 	hostapi "yunion.io/x/onecloud/pkg/apis/host"
 	"yunion.io/x/onecloud/pkg/hostman/hostinfo"
 	"yunion.io/x/onecloud/pkg/hostman/isolated_device"
 	"yunion.io/x/onecloud/pkg/hostman/options"
 	"yunion.io/x/onecloud/pkg/util/procutils"
+	"yunion.io/x/pkg/errors"
 )
 
 func init() {
@@ -55,11 +53,7 @@ func (m *tHeadPPUManager) NewDevices(dev *isolated_device.ContainerDevice) ([]is
 }
 
 func (m *tHeadPPUManager) NewContainerDevices(input *hostapi.ContainerCreateInput, dev *hostapi.ContainerDevice) ([]*runtimeapi.Device, []*runtimeapi.Device, error) {
-	return newTHeadPpuContainerDevices(dev)
-}
-
-func newTHeadPpuContainerDevices(dev *hostapi.ContainerDevice) ([]*runtimeapi.Device, []*runtimeapi.Device, error) {
-	if dev == nil || dev.IsolatedDevice == nil {
+	if dev.IsolatedDevice == nil {
 		return nil, nil, errors.Errorf("isolated device is nil")
 	}
 	iDev := hostinfo.Instance().IsolatedDeviceMan.GetDeviceByCloudId(dev.IsolatedDevice.Id)
@@ -150,7 +144,7 @@ func runPpuSmi(args ...string) (string, error) {
 	return string(out), nil
 }
 
-func lookupTHeadPCIDevice(busId, modelName string, memSizeMB int) *isolated_device.PCIDevice {
+func lookupTHeadPCIDevice(busId, modelName string) *isolated_device.PCIDevice {
 	cands := tHeadPpuPCIAddrCandidates(busId)
 	for _, addr := range cands {
 		pciOutput, err := isolated_device.GetPCIStrByAddr(addr)
@@ -158,7 +152,7 @@ func lookupTHeadPCIDevice(busId, modelName string, memSizeMB int) *isolated_devi
 			log.Warningf("t-head ppu GetPCIStrByAddr %s: %v", addr, err)
 			continue
 		}
-		dev := isolated_device.NewPCIDevice2(pciOutput[0], memSizeMB, 1)
+		dev := isolated_device.NewPCIDevice2(pciOutput[0])
 		if modelName != "" {
 			dev.ModelName = modelName
 		}
@@ -203,10 +197,6 @@ func collectTHeadPpuVisibleIndices(devs []*hostapi.ContainerDevice) []string {
 }
 
 func getTHeadPPUs(manager isolated_device.IContainerDeviceManager) ([]isolated_device.IDevice, error) {
-	return probeTHeadPPUs(manager, computeapi.DEVICE_SHARING_MODE_EXCLUSIVE)
-}
-
-func probeTHeadPPUs(manager isolated_device.IContainerDeviceManager, sharingMode string) ([]isolated_device.IDevice, error) {
 	smiPath := tHeadPpuSmiPath()
 	if !hygonPathExists(smiPath) {
 		log.Infof("t-head ppu probe skipped: ppu-smi not found at %s", smiPath)
@@ -243,7 +233,7 @@ func probeTHeadPPUs(manager isolated_device.IContainerDeviceManager, sharingMode
 
 	devs := make([]isolated_device.IDevice, 0, len(parsed))
 	for _, gpu := range parsed {
-		pciDev := lookupTHeadPCIDevice(gpu.BusId, gpu.Name, gpu.MemorySizeMB)
+		pciDev := lookupTHeadPCIDevice(gpu.BusId, gpu.Name)
 		indexStr := strconv.Itoa(gpu.Index)
 		node := tHeadPpuDevNode(gpu.Index)
 		if !hygonPathExists(node) {
@@ -251,7 +241,7 @@ func probeTHeadPPUs(manager isolated_device.IContainerDeviceManager, sharingMode
 		}
 		dev := &tHeadPPU{
 			manager:    manager,
-			BaseDevice: NewBaseDevice(pciDev, computeapi.GPU_TYPE, indexStr, sharingMode, 1),
+			BaseDevice: NewBaseDevice(pciDev, computeapi.GPU_TYPE, indexStr, computeapi.DEVICE_SHARING_MODE_EXCLUSIVE, 1),
 			memSize:    gpu.MemorySizeMB,
 			gpuIndex:   gpu.Index,
 			uuid:       gpu.UUID,

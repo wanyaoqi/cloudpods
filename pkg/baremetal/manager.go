@@ -64,8 +64,7 @@ import (
 	"yunion.io/x/onecloud/pkg/baremetal/utils/uefi"
 	"yunion.io/x/onecloud/pkg/cloudcommon/types"
 	"yunion.io/x/onecloud/pkg/compute/baremetal"
-	"yunion.io/x/onecloud/pkg/hostman/guestfs"
-	"yunion.io/x/onecloud/pkg/hostman/guestfs/sshpart"
+	"yunion.io/x/onecloud/pkg/hostman/diskutils/qemu_kvm"
 	deployapi "yunion.io/x/onecloud/pkg/hostman/hostdeployer/apis"
 	"yunion.io/x/onecloud/pkg/httperrors"
 	"yunion.io/x/onecloud/pkg/mcclient"
@@ -3029,10 +3028,34 @@ func (s *SBaremetalServer) doCreateRoot(term *ssh.Client, devName string, disabl
 	token := session.GetToken().GetTokenString()
 	urlStr := s.baremetal.GetImageUrl(disableImageCache)
 	imageId := s.GetRootTemplateId()
-	cmd := fmt.Sprintf("/lib/mos/rootcreate.sh %s %s %s %s", token, urlStr, imageId, devName)
-	log.Infof("rootcreate cmd: %q", cmd)
-	if _, err := term.Run(cmd); err != nil {
-		return fmt.Errorf("Root create fail: %v", err)
+	imagePath := "/tmp/" + imageId
+	diskPath := "/dev/" + devName
+	imageURL := strings.TrimRight(urlStr, "/") + "/images/" + imageId
+	shellQuote := func(value string) string {
+		return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
+	}
+	commands := []struct {
+		name string
+		cmd  string
+	}{
+		{"clean temporary images", "rm -f /tmp/????????-????-????-*"},
+		{"download image", "wget -q --header " + shellQuote("X-Auth-Token: "+token) + " " + shellQuote(imageURL) + " -O " + shellQuote(imagePath)},
+		{"inspect image", "qemu-img info " + shellQuote(imagePath)},
+		{"write image to disk", "qemu-img convert -O raw " + shellQuote(imagePath) + " " + shellQuote(diskPath)},
+		{"drop caches", "sysctl -w vm.drop_caches=3"},
+		{"flush disk", "hdparm -f " + shellQuote(diskPath)},
+		{"reread partition table", "hdparm -z " + shellQuote(diskPath)},
+		// Relocate the backup GPT header after cloning onto a larger disk. Never
+		// ask gdisk to convert an MBR disk: Windows BIOS installations depend on
+		// the msdos partition table and become unbootable after conversion.
+		{"repair GPT metadata", "label=$(parted -s " + shellQuote(diskPath) + " print | awk '/Partition Table:/ {print $3}'); if [ \"$label\" = gpt ]; then printf 'r\\ne\\nY\\nw\\nY\\nY\\n' | gdisk " + shellQuote(diskPath) + "; fi"},
+		{"flush repaired disk", "hdparm -f " + shellQuote(diskPath)},
+		{"reread repaired partition table", "hdparm -z " + shellQuote(diskPath)},
+	}
+	for _, command := range commands {
+		if _, err := term.Run(command.cmd); err != nil {
+			return fmt.Errorf("Root create failed while %s: %w", command.name, err)
+		}
 	}
 	return nil
 }
@@ -3070,8 +3093,6 @@ func (s *SBaremetalServer) DoPartitionDisk(tool *disktool.SSHPartitionTool, term
 	rootDisk := tool.GetRootDisk()
 	log.Infof("root disk name %s", rootDisk.GetDevName())
 	if len(rootImageId) > 0 {
-		rootDiskObj := disks[0]
-		rootSize, _ := rootDiskObj.Int("size")
 		err = s.doCreateRoot(term, rootDisk.GetDevName(), disableImageCache)
 		if err != nil {
 			return rootDisk, nil, errors.Wrap(err, "Failed to create root")
@@ -3081,10 +3102,17 @@ func (s *SBaremetalServer) DoPartitionDisk(tool *disktool.SSHPartitionTool, term
 		if len(parts) == 0 {
 			return rootDisk, nil, errors.Error("Root disk create failed, no partitions")
 		}
-		log.Infof("Resize root to %d MB", rootSize)
-		if err := tool.ResizePartition(0, rootSize); err != nil {
-			return rootDisk, nil, errors.Wrapf(err, "Fail to resize root to %d", rootSize)
+		if strings.EqualFold(s.GetOsName(), "windows") {
+			log.Infof("Skip resize partition for Windows root disk")
+		} else {
+			rootDiskObj := disks[0]
+			rootSize, _ := rootDiskObj.Int("size")
+			log.Infof("Resize root to %d MB", rootSize)
+			if err := tool.ResizePartition(0, rootSize); err != nil {
+				return rootDisk, nil, errors.Wrapf(err, "Fail to resize root to %d", rootSize)
+			}
 		}
+
 		diskOffset = 1
 	} else {
 		tool.RetrievePartitionInfo()
@@ -3095,17 +3123,21 @@ func (s *SBaremetalServer) DoPartitionDisk(tool *disktool.SSHPartitionTool, term
 	}
 
 	if len(disks) > diskOffset {
-		for _, disk := range disks[diskOffset:] {
-			sz, err := disk.Int("size")
-			if err != nil {
-				sz = -1
-			}
-			fs, _ := disk.GetString("fs")
-			uuid, _ := disk.GetString("disk_id")
-			driver, _ := disk.GetString("driver")
-			log.Infof("Create partition %d %s", sz, fs)
-			if err := tool.CreatePartition(-1, sz, fs, true, driver, uuid); err != nil {
-				return rootDisk, nil, errors.Wrapf(err, "Fail to create disk %s", disk.String())
+		if strings.EqualFold(s.GetOsName(), "windows") {
+			log.Infof("Skip extra partition creation for Windows root disk")
+		} else {
+			for _, disk := range disks[diskOffset:] {
+				sz, err := disk.Int("size")
+				if err != nil {
+					sz = -1
+				}
+				fs, _ := disk.GetString("fs")
+				uuid, _ := disk.GetString("disk_id")
+				driver, _ := disk.GetString("driver")
+				log.Infof("Create partition %d %s", sz, fs)
+				if err := tool.CreatePartition(-1, sz, fs, true, driver, uuid); err != nil {
+					return rootDisk, nil, errors.Wrapf(err, "Fail to create disk %s", disk.String())
+				}
 			}
 		}
 	}
@@ -3154,22 +3186,31 @@ func (s *SBaremetalServer) DoRebuildRootDisk(tool *disktool.SSHPartitionTool, te
 		return rd, nil, errors.Wrap(err, "Reinit root disk after create root")
 	}
 
-	log.Infof("Resize root to %d MB", rootSize)
-	if err := rd.ResizePartition(rootSize); err != nil {
-		return rd, nil, fmt.Errorf("Fail to resize root to %d, err: %v", rootSize, err)
+	if strings.EqualFold(s.GetOsName(), "windows") {
+		log.Infof("Skip resize partition for Windows root disk")
+	} else {
+		log.Infof("Resize root to %d MB", rootSize)
+		if err := rd.ResizePartition(rootSize); err != nil {
+			return rd, nil, fmt.Errorf("Fail to resize root to %d, err: %v", rootSize, err)
+		}
 	}
+
 	if len(disks) > 1 {
-		for _, disk := range disks[1:] {
-			sz, err := disk.Int("size")
-			if err != nil {
-				sz = -1
-			}
-			fs, _ := disk.GetString("fs")
-			uuid, _ := disk.GetString("disk_id")
-			log.Infof("Create partition %d %s", sz, fs)
-			if err := rd.CreatePartition(sz, fs, false, uuid); err != nil {
-				log.Errorf("Rebuild root create (%s, %d, %s) partition error: %v", uuid, sz, fs, err)
-				break
+		if strings.EqualFold(s.GetOsName(), "windows") {
+			log.Infof("Skip extra partition creation for Windows root disk")
+		} else {
+			for _, disk := range disks[1:] {
+				sz, err := disk.Int("size")
+				if err != nil {
+					sz = -1
+				}
+				fs, _ := disk.GetString("fs")
+				uuid, _ := disk.GetString("disk_id")
+				log.Infof("Create partition %d %s", sz, fs)
+				if err := rd.CreatePartition(sz, fs, false, uuid); err != nil {
+					log.Errorf("Rebuild root create (%s, %d, %s) partition error: %v", uuid, sz, fs, err)
+					break
+				}
 			}
 		}
 	}
@@ -3220,6 +3261,21 @@ func (s *SBaremetalServer) SyncPartitionSize(term *ssh.Client, rootDisk *disktoo
 }
 
 func (s *SBaremetalServer) DoDeploy(tool *disktool.SSHPartitionTool, term *ssh.Client, data *api.SGuestDeployConfigOnHost, isInit bool) (*api.SDeployGuestFsResponse, error) {
+	if err := prepareRemoteHostDeployer(term); err != nil {
+		return nil, errors.Wrap(err, "prepare remote host-deployer")
+	}
+	deployDesc, err := s.baremetalDeployDesc(tool)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := qemu_kvm.ResizeFsOverSSH(term, &deployapi.ResizeFsParams{
+		DiskInfo:   &deployapi.DiskInfo{Path: deployDesc.Disks[0].Path},
+		GuestDesc:  deployDesc,
+		Hypervisor: api.HYPERVISOR_BAREMETAL,
+	}); err != nil {
+		return nil, errors.Wrap(err, "remote host-deployer resize_fs")
+	}
+
 	if data == nil {
 		data = &api.SGuestDeployConfigOnHost{}
 	}
@@ -3259,44 +3315,78 @@ func (s *SBaremetalServer) DoDeploy(tool *disktool.SSHPartitionTool, term *ssh.C
 	return s.deployFs(tool, term, deployInfo)
 }
 
-func (s *SBaremetalServer) deployFs(tool *disktool.SSHPartitionTool, term *ssh.Client, deployInfo *deployapi.DeployInfo) (*api.SDeployGuestFsResponse, error) {
-	raid, nonRaid, pcie, err := detect_storages.DetectStorageInfo(term, false)
-	if err != nil {
-		return nil, err
-	}
-	storages := make([]*baremetal.BaremetalStorage, 0)
-	storages = append(storages, raid...)
-	storages = append(storages, nonRaid...)
-	storages = append(storages, pcie...)
-	confs, err := s.GetDiskConfig()
-	if err != nil {
-		return nil, err
-	}
-	layouts, err := baremetal.CalculateLayout(confs, storages)
-	if err != nil {
-		return nil, err
-	}
-	rootDev, rootfs, err := sshpart.MountSSHRootfs(tool, term, layouts)
-	if err != nil {
-		return nil, fmt.Errorf("Find rootfs error: %s", err)
-	}
-	defer func() {
-		rootDev.Umount()
-	}()
-	if strings.ToLower(rootfs.GetOs()) == "windows" {
-		return nil, fmt.Errorf("Unsupported OS: %s", rootfs.GetOs())
+func (s *SBaremetalServer) baremetalDeployDesc(tool *disktool.SSHPartitionTool) (*deployapi.GuestDesc, error) {
+	if tool == nil || tool.GetRootDisk() == nil {
+		return nil, errors.Error("root disk is missing")
 	}
 	deployDesc, err := deployapi.GuestJsonDescToDeployDesc(s.desc)
 	if err != nil {
 		return nil, errors.Wrap(err, "To deploy desc fail")
 	}
+	if len(deployDesc.Disks) == 0 || deployDesc.Disks[0] == nil {
+		return nil, errors.Error("root disk description is missing")
+	}
+	devName := tool.GetRootDisk().GetDevName()
+	if devName == "" {
+		return nil, errors.Error("root disk device is missing")
+	}
 	deployDesc.Hypervisor = api.HYPERVISOR_BAREMETAL
+	deployDesc.Disks[0].Path = filepath.Join("/dev", strings.TrimPrefix(devName, "/dev/"))
+	return deployDesc, nil
+}
+
+func (s *SBaremetalServer) deployFs(tool *disktool.SSHPartitionTool, term *ssh.Client, deployInfo *deployapi.DeployInfo) (*api.SDeployGuestFsResponse, error) {
+	deployDesc, err := s.baremetalDeployDesc(tool)
+	if err != nil {
+		return nil, err
+	}
 	deployDesc, err = s.reIndexDescNics(term, deployDesc)
 	if err != nil {
 		return nil, errors.Wrap(err, "reIndexDescNics")
 	}
+	params := &deployapi.DeployParams{
+		GuestDesc:  deployDesc,
+		DeployInfo: deployInfo,
+	}
+	ret, err := qemu_kvm.DeployGuestFsOverSSH(term, params)
+	if err != nil {
+		return nil, errors.Wrap(err, "remote host-deployer deploy_guest_fs")
+	}
+	return &api.SDeployGuestFsResponse{
+		Os:               ret.Os,
+		Account:          ret.Account,
+		Key:              ret.Key,
+		Distro:           ret.Distro,
+		Version:          ret.Version,
+		Arch:             ret.Arch,
+		Language:         ret.Language,
+		TelegrafDeployed: ret.TelegrafDeployed,
+		CurrentVersion:   ret.CurrentVersion,
+	}, nil
+}
 
-	return guestfs.DeployGuestFs(rootfs, deployDesc, deployInfo)
+const (
+	baremetalRemoteDeployTarGz = "/tmp/host_deployer_v1.tar.gz"
+	baremetalRemoteDeployTar   = "/tmp/host_deployer_v1.tar"
+	baremetalRemoteDeployBin   = "/opt/yunion/bin/host-deployer"
+)
+
+func prepareRemoteHostDeployer(term *ssh.Client) error {
+	if _, err := term.Run("test -x " + baremetalRemoteDeployBin); err == nil {
+		return nil
+	}
+	tarGz, err := os.Open(qemu_kvm.DEPLOY_TAR_GZ)
+	if err != nil {
+		return errors.Wrapf(err, "open deploy tar.gz %s", qemu_kvm.DEPLOY_TAR_GZ)
+	}
+	defer tarGz.Close()
+	if _, err := term.RunWithInput(tarGz, "cat > "+baremetalRemoteDeployTarGz); err != nil {
+		return errors.Wrap(err, "copy deploy tar.gz to remote ramfs")
+	}
+	if _, err := term.Run("mkdir -p /opt && gzip -d " + baremetalRemoteDeployTarGz + " && tar -xf " + baremetalRemoteDeployTar + " -C /opt && rm -f " + baremetalRemoteDeployTar + " && test -x " + baremetalRemoteDeployBin); err != nil {
+		return errors.Wrap(err, "extract deploy tar.gz and check host-deployer binary")
+	}
+	return nil
 }
 
 func (s *SBaremetalServer) reIndexDescNics(term *ssh.Client, desc *deployapi.GuestDesc) (*deployapi.GuestDesc, error) {

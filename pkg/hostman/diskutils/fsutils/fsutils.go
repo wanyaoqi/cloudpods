@@ -180,14 +180,14 @@ func (d *SFsutilDriver) ResizeDiskPartition(diskPath string, sizeMb int) (string
 		var part = parts[len(parts)-1]
 		fsType := part[6]
 		if len(fsType) == 0 {
-			partDev := fmt.Sprintf("%s%s", diskPath, part[0])
+			partDev := part[7]
 			fsType = d.GetFsFormat(partDev)
 			log.Infof("blkid get fstype %s", fsType)
 		}
 		if part[5] == "lvm" || IsSupportResizeFs(fsType) || part[5] == "primary" || fsType == "LVM2_member" {
 			// growpart script replace parted resizepart
 			output, err := d.Exec("growpart", diskPath, part[0])
-			if err != nil {
+			if err != nil && !strings.HasPrefix(strings.TrimSpace(string(output)), "NOCHANGE:") {
 				return "", "", errors.Wrapf(err, "growpart failed %s", output)
 			}
 			return part[7], fsType, nil
@@ -206,66 +206,64 @@ func (d *SFsutilDriver) ResizeDiskWithDiskId(diskId string, rootPartDev string, 
 		log.Errorf("failed find disk serial %s", diskId)
 		return nil
 	}
+	return d.ResizeDiskWithDevice(resizeDev, rootPartDev, onlineResize)
+}
+
+// ResizeDiskWithDevice uses an already resolved disk device for resizing.
+func (d *SFsutilDriver) ResizeDiskWithDevice(resizeDev, rootPartDev string, onlineResize bool) error {
 	partDev, fsType, err := d.ResizeDiskPartition(resizeDev, 0)
 	if err != nil {
 		return err
 	}
-	if partDev == "" || fsType == "" || fsType == "LVM2_member" {
-		if (fsType == "" || fsType == "LVM2_member") && partDev != "" {
-			// fsType empty and partDev not empty is lvm device
-			resizeDev = partDev
-		}
+	if partDev != "" {
+		resizeDev = partDev
+	}
+	return d.resizeDeviceFs(resizeDev, fsType, rootPartDev, onlineResize, false)
+}
 
-		if !d.IsLvmPvDevice(resizeDev) {
-			fsType = d.GetFsFormat(resizeDev)
-			err, _ := d.ResizePartitionFs(resizeDev, fsType, false, onlineResize)
+// resizeDeviceFs expands a filesystem, including its PV and LV when necessary.
+func (d *SFsutilDriver) resizeDeviceFs(device, fsType, rootPartDev string, onlineResize, rootOnly bool) error {
+	if fsType == "" {
+		fsType = d.GetFsFormat(device)
+	}
+	if (fsType == "" || fsType == "LVM2_member") && d.IsLvmPvDevice(device) {
+		if err := d.Pvresize(device); err != nil {
 			return err
 		}
-		if err := d.Pvresize(resizeDev); err != nil {
-			return err
-		}
-
-		vg := d.GetVgOfPvDevice(resizeDev)
+		vg := d.GetVgOfPvDevice(device)
 		if vg == "" {
-			return nil
+			return errors.Errorf("cannot determine volume group of %s", device)
 		}
 		lvs, err := d.GetVgLvs(vg)
 		if err != nil {
 			log.Errorf("failed get vg lvs %s: %s", vg, err)
 		}
 		if len(lvs) == 0 {
-			log.Infof("disk %s has no lv, skip resize", diskId)
+			log.Infof("device %s has no lv, skip resize", device)
 			return nil
 		}
-
 		var resizeLv string
-		if rootPartDev != "" {
-			for i := range lvs {
-				if lvs[i].LvPath == rootPartDev {
-					resizeLv = rootPartDev
-					break
-				}
+		for _, lv := range lvs {
+			if lv.LvPath == rootPartDev {
+				resizeLv = rootPartDev
+				break
 			}
 		}
 		if resizeLv == "" {
-			if len(lvs) != 1 {
-				log.Errorf("disk %s has multi lv and no rootfs, skip resize partition", diskId)
+			if rootPartDev != "" || len(lvs) != 1 {
+				log.Errorf("disk %s has multi lv and no rootfs, skip resize partition", device)
 				return nil
-			} else {
-				resizeLv = lvs[0].LvPath
 			}
+			resizeLv = lvs[0].LvPath
 		}
-		err = d.ExtendLv(resizeLv)
-		if err != nil {
+		if err := d.ExtendLv(resizeLv); err != nil {
 			return err
 		}
-		fsType = d.GetFsFormat(resizeLv)
-		err, _ = d.ResizePartitionFs(resizeLv, fsType, false, onlineResize)
-		return err
-	} else {
-		err, _ = d.ResizePartitionFs(partDev, fsType, false, onlineResize)
-		return err
+		device = resizeLv
+		fsType = d.GetFsFormat(device)
 	}
+	err, _ := d.ResizePartitionFs(device, fsType, rootOnly, onlineResize)
+	return err
 }
 
 func IsSupportResizeFs(fs string) bool {

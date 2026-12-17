@@ -17,6 +17,8 @@ package fsutils
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
+	"strings"
 
 	"yunion.io/x/pkg/errors"
 
@@ -32,6 +34,23 @@ func VgActive(vgname string) error {
 }
 
 func (d *SFsutilDriver) ExtendLv(lvPath string) error {
+	cmd := fmt.Sprintf("lvs --noheadings -o vg_name %s 2>/dev/null", lvPath)
+	vg, err := d.Exec("sh", "-c", cmd)
+	if err != nil {
+		return errors.Wrapf(err, "get volume group of %s", lvPath)
+	}
+	cmd = fmt.Sprintf("vgs --noheadings -o vg_free_count %s 2>/dev/null", strings.TrimSpace(string(vg)))
+	free, err := d.Exec("sh", "-c", cmd)
+	if err != nil {
+		return errors.Wrapf(err, "get free extents for %s", lvPath)
+	}
+	freeExtents, err := strconv.ParseInt(strings.TrimSpace(string(free)), 10, 64)
+	if err != nil {
+		return errors.Wrap(err, "parse free extent count")
+	}
+	if freeExtents <= 0 {
+		return nil
+	}
 	out, err := d.Exec("lvextend", "-l", "+100%FREE", lvPath)
 	if err != nil {
 		return errors.Wrapf(err, "extend lv %s failed %s", lvPath, out)
