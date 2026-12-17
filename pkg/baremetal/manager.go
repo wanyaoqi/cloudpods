@@ -64,8 +64,7 @@ import (
 	"yunion.io/x/onecloud/pkg/baremetal/utils/uefi"
 	"yunion.io/x/onecloud/pkg/cloudcommon/types"
 	"yunion.io/x/onecloud/pkg/compute/baremetal"
-	"yunion.io/x/onecloud/pkg/hostman/guestfs"
-	"yunion.io/x/onecloud/pkg/hostman/guestfs/sshpart"
+	"yunion.io/x/onecloud/pkg/hostman/diskutils/qemu_kvm"
 	deployapi "yunion.io/x/onecloud/pkg/hostman/hostdeployer/apis"
 	"yunion.io/x/onecloud/pkg/httperrors"
 	"yunion.io/x/onecloud/pkg/mcclient"
@@ -3029,10 +3028,34 @@ func (s *SBaremetalServer) doCreateRoot(term *ssh.Client, devName string, disabl
 	token := session.GetToken().GetTokenString()
 	urlStr := s.baremetal.GetImageUrl(disableImageCache)
 	imageId := s.GetRootTemplateId()
-	cmd := fmt.Sprintf("/lib/mos/rootcreate.sh %s %s %s %s", token, urlStr, imageId, devName)
-	log.Infof("rootcreate cmd: %q", cmd)
-	if _, err := term.Run(cmd); err != nil {
-		return fmt.Errorf("Root create fail: %v", err)
+	imagePath := "/tmp/" + imageId
+	diskPath := "/dev/" + devName
+	imageURL := strings.TrimRight(urlStr, "/") + "/images/" + imageId
+	shellQuote := func(value string) string {
+		return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
+	}
+	commands := []struct {
+		name string
+		cmd  string
+	}{
+		{"clean temporary images", "rm -f /tmp/????????-????-????-*"},
+		{"download image", "wget -q --header " + shellQuote("X-Auth-Token: "+token) + " " + shellQuote(imageURL) + " -O " + shellQuote(imagePath)},
+		{"inspect image", "qemu-img info " + shellQuote(imagePath)},
+		{"write image to disk", "qemu-img convert -O raw " + shellQuote(imagePath) + " " + shellQuote(diskPath)},
+		{"drop caches", "sysctl -w vm.drop_caches=3"},
+		{"flush disk", "hdparm -f " + shellQuote(diskPath)},
+		{"reread partition table", "hdparm -z " + shellQuote(diskPath)},
+		// Relocate the backup GPT header after cloning onto a larger disk. Never
+		// ask gdisk to convert an MBR disk: Windows BIOS installations depend on
+		// the msdos partition table and become unbootable after conversion.
+		{"repair GPT metadata", "label=$(parted -s " + shellQuote(diskPath) + " print | awk '/Partition Table:/ {print $3}'); if [ \"$label\" = gpt ]; then printf 'r\\ne\\nY\\nw\\nY\\nY\\n' | gdisk " + shellQuote(diskPath) + "; fi"},
+		{"flush repaired disk", "hdparm -f " + shellQuote(diskPath)},
+		{"reread repaired partition table", "hdparm -z " + shellQuote(diskPath)},
+	}
+	for _, command := range commands {
+		if _, err := term.Run(command.cmd); err != nil {
+			return fmt.Errorf("Root create failed while %s: %w", command.name, err)
+		}
 	}
 	return nil
 }
@@ -3260,32 +3283,6 @@ func (s *SBaremetalServer) DoDeploy(tool *disktool.SSHPartitionTool, term *ssh.C
 }
 
 func (s *SBaremetalServer) deployFs(tool *disktool.SSHPartitionTool, term *ssh.Client, deployInfo *deployapi.DeployInfo) (*api.SDeployGuestFsResponse, error) {
-	raid, nonRaid, pcie, err := detect_storages.DetectStorageInfo(term, false)
-	if err != nil {
-		return nil, err
-	}
-	storages := make([]*baremetal.BaremetalStorage, 0)
-	storages = append(storages, raid...)
-	storages = append(storages, nonRaid...)
-	storages = append(storages, pcie...)
-	confs, err := s.GetDiskConfig()
-	if err != nil {
-		return nil, err
-	}
-	layouts, err := baremetal.CalculateLayout(confs, storages)
-	if err != nil {
-		return nil, err
-	}
-	rootDev, rootfs, err := sshpart.MountSSHRootfs(tool, term, layouts)
-	if err != nil {
-		return nil, fmt.Errorf("Find rootfs error: %s", err)
-	}
-	defer func() {
-		rootDev.Umount()
-	}()
-	if strings.ToLower(rootfs.GetOs()) == "windows" {
-		return nil, fmt.Errorf("Unsupported OS: %s", rootfs.GetOs())
-	}
 	deployDesc, err := deployapi.GuestJsonDescToDeployDesc(s.desc)
 	if err != nil {
 		return nil, errors.Wrap(err, "To deploy desc fail")
@@ -3295,8 +3292,53 @@ func (s *SBaremetalServer) deployFs(tool *disktool.SSHPartitionTool, term *ssh.C
 	if err != nil {
 		return nil, errors.Wrap(err, "reIndexDescNics")
 	}
+	if err := prepareRemoteHostDeployer(term); err != nil {
+		return nil, errors.Wrap(err, "prepare remote host-deployer")
+	}
+	params := &deployapi.DeployParams{
+		GuestDesc:  deployDesc,
+		DeployInfo: deployInfo,
+	}
+	ret, err := qemu_kvm.DeployGuestFsOverSSH(term, params)
+	if err != nil {
+		return nil, errors.Wrap(err, "remote host-deployer deploy_guest_fs")
+	}
+	return &api.SDeployGuestFsResponse{
+		Os:               ret.Os,
+		Account:          ret.Account,
+		Key:              ret.Key,
+		Distro:           ret.Distro,
+		Version:          ret.Version,
+		Arch:             ret.Arch,
+		Language:         ret.Language,
+		TelegrafDeployed: ret.TelegrafDeployed,
+		CurrentVersion:   ret.CurrentVersion,
+	}, nil
+}
 
-	return guestfs.DeployGuestFs(rootfs, deployDesc, deployInfo)
+const (
+	baremetalRemoteDeployISO = "/tmp/host_deployer_v1.iso"
+	baremetalRemoteDeployBin = "/opt/yunion/bin/host-deployer"
+)
+
+func prepareRemoteHostDeployer(term *ssh.Client) error {
+	// Reuse an already mounted deploy ISO in the current ramfs. The ISO is over
+	// 800 MB, so avoid retransferring it when the same ramfs handles more tasks.
+	if _, err := term.Run("mountpoint -q /opt && test -x " + baremetalRemoteDeployBin); err == nil {
+		return nil
+	}
+	iso, err := os.Open(qemu_kvm.DEPLOY_ISO)
+	if err != nil {
+		return errors.Wrapf(err, "open deploy ISO %s", qemu_kvm.DEPLOY_ISO)
+	}
+	defer iso.Close()
+	if _, err := term.RunWithInput(iso, "cat > "+baremetalRemoteDeployISO); err != nil {
+		return errors.Wrap(err, "copy deploy ISO to remote ramfs")
+	}
+	if _, err := term.Run("mkdir -p /opt && mount -o loop " + baremetalRemoteDeployISO + " /opt && test -x " + baremetalRemoteDeployBin); err != nil {
+		return errors.Wrap(err, "mount deploy ISO and check host-deployer binary")
+	}
+	return nil
 }
 
 func (s *SBaremetalServer) reIndexDescNics(term *ssh.Client, desc *deployapi.GuestDesc) (*deployapi.GuestDesc, error) {
