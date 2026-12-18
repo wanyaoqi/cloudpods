@@ -58,7 +58,8 @@ var (
 
 	RUN_ON_HOST_ROOT_PATH = "/opt/cloud/host-deployer"
 
-	DEPLOY_ISO = "/opt/cloud/host-deployer/host_deployer_v1.iso"
+	DEPLOY_ISO    = "/opt/cloud/host-deployer/host_deployer_v1.iso"
+	DEPLOY_TAR_GZ = "/opt/cloud/host-deployer/host_deployer_v1.tar.gz"
 	// DEPLOYER_BIN    = "/opt/yunion/bin/host-deployer --common-config-file /opt/yunion/common.conf --config /opt/yunion/host.conf"
 	DEPLOYER_BIN       = "/opt/yunion/bin/host-deployer --config /opt/yunion/host.conf"
 	DEPLOY_PARAMS_FILE = "/deploy_params"

@@ -3317,26 +3317,24 @@ func (s *SBaremetalServer) deployFs(tool *disktool.SSHPartitionTool, term *ssh.C
 }
 
 const (
-	baremetalRemoteDeployISO = "/tmp/host_deployer_v1.iso"
-	baremetalRemoteDeployBin = "/opt/yunion/bin/host-deployer"
+	baremetalRemoteDeployTarGz = "/tmp/host_deployer_v1.tar.gz"
+	baremetalRemoteDeployBin   = "/opt/yunion/bin/host-deployer"
 )
 
 func prepareRemoteHostDeployer(term *ssh.Client) error {
-	// Reuse an already mounted deploy ISO in the current ramfs. The ISO is over
-	// 800 MB, so avoid retransferring it when the same ramfs handles more tasks.
-	if _, err := term.Run("mountpoint -q /opt && test -x " + baremetalRemoteDeployBin); err == nil {
+	if _, err := term.Run("test -x " + baremetalRemoteDeployBin); err == nil {
 		return nil
 	}
-	iso, err := os.Open(qemu_kvm.DEPLOY_ISO)
+	tarGz, err := os.Open(qemu_kvm.DEPLOY_TAR_GZ)
 	if err != nil {
-		return errors.Wrapf(err, "open deploy ISO %s", qemu_kvm.DEPLOY_ISO)
+		return errors.Wrapf(err, "open deploy tar.gz %s", qemu_kvm.DEPLOY_TAR_GZ)
 	}
-	defer iso.Close()
-	if _, err := term.RunWithInput(iso, "cat > "+baremetalRemoteDeployISO); err != nil {
-		return errors.Wrap(err, "copy deploy ISO to remote ramfs")
+	defer tarGz.Close()
+	if _, err := term.RunWithInput(tarGz, "cat > "+baremetalRemoteDeployTarGz); err != nil {
+		return errors.Wrap(err, "copy deploy tar.gz to remote ramfs")
 	}
-	if _, err := term.Run("mkdir -p /opt && mount -o loop " + baremetalRemoteDeployISO + " /opt && test -x " + baremetalRemoteDeployBin); err != nil {
-		return errors.Wrap(err, "mount deploy ISO and check host-deployer binary")
+	if _, err := term.Run("mkdir -p /opt && tar -xzf " + baremetalRemoteDeployTarGz + " -C /opt && rm -f " + baremetalRemoteDeployTarGz + " && test -x " + baremetalRemoteDeployBin); err != nil {
+		return errors.Wrap(err, "extract deploy tar.gz and check host-deployer binary")
 	}
 	return nil
 }

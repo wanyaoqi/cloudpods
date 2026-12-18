@@ -505,6 +505,12 @@ func (s *SDeployService) PrepareEnv() error {
 			return errors.Wrapf(err, "mkisofs failed %s", out)
 		}
 
+		tarArgs := []string{"-czf", qemu_kvm.DEPLOY_TAR_GZ, "-C", "/opt", "yunion"}
+		out, err = procutils.NewCommand("tar", tarArgs...).Output()
+		if err != nil {
+			return errors.Wrapf(err, "create deploy tar.gz failed %s", out)
+		}
+
 		err = qemu_kvm.InitQemuDeployManager(
 			cpuArchStr,
 			DeployOption.DefaultQemuVersion,
