@@ -15,7 +15,6 @@
 package qemu_kvm
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io/ioutil"
@@ -428,17 +427,8 @@ func singleQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// buildSshFilePutContentCmd builds the command writing content to filePath on
-// the remote shell. The heredoc delimiter is quoted, so the content stays
-// literal data and shell expansions ($(...), backticks, $VAR) inside it are
-// not evaluated.
-func buildSshFilePutContentCmd(filePath, content string) string {
-	return fmt.Sprintf("cat << 'EOF' > %s\n%s\nEOF", filePath, content)
-}
-
 func putFileContentOverSSH(client *ssh.Client, filePath, content string) error {
-	encoded := base64.StdEncoding.EncodeToString([]byte(content))
-	_, err := client.RunWithInput(strings.NewReader(encoded), fmt.Sprintf("base64 -d > %s", singleQuote(filePath)))
+	_, err := client.RunWithInput(strings.NewReader(content), fmt.Sprintf("cat > %s", singleQuote(filePath)))
 	return err
 }
 

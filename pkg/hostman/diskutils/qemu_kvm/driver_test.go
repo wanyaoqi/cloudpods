@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -53,23 +54,22 @@ func TestSingleQuote(t *testing.T) {
 	}
 }
 
-// malicious content written via the heredoc command must stay literal data
-// and must not be evaluated by the remote shell
-func TestBuildSshFilePutContentCmdInjectionSafe(t *testing.T) {
+// content sent through stdin must stay literal data and be written byte-for-byte
+func TestPutFileContentOverSSHCommandInput(t *testing.T) {
 	dir := t.TempDir()
 	filePath := filepath.Join(dir, "params.json")
 	payloadFile := filepath.Join(dir, "pwn")
-	content := `{"content":"$(touch ` + payloadFile + `) ` + "`id`" + ` $HOME"}`
-	cmdStr := buildSshFilePutContentCmd(filePath, content)
-	if err := exec.Command("bash", "-c", cmdStr).Run(); err != nil {
-		t.Fatalf("run heredoc command: %v", err)
+	content := "{\"content\":\"first line\\nEOF\\n$(touch " + payloadFile + ") `id` $HOME\"}"
+	command := exec.Command("bash", "-c", "cat > "+singleQuote(filePath))
+	command.Stdin = strings.NewReader(content)
+	if err := command.Run(); err != nil {
+		t.Fatalf("run stdin file write: %v", err)
 	}
 	got, err := os.ReadFile(filePath)
 	if err != nil {
 		t.Fatalf("read written file: %v", err)
 	}
-	// the heredoc always appends the newline terminating the last content line
-	if string(got) != content+"\n" {
+	if string(got) != content {
 		t.Fatalf("content not literal, got %q", string(got))
 	}
 	if _, err := os.Stat(payloadFile); !os.IsNotExist(err) {
