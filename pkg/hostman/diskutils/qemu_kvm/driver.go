@@ -15,6 +15,7 @@
 package qemu_kvm
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io/ioutil"
@@ -435,12 +436,17 @@ func buildSshFilePutContentCmd(filePath, content string) string {
 	return fmt.Sprintf("cat << 'EOF' > %s\n%s\nEOF", filePath, content)
 }
 
+func putFileContentOverSSH(client *ssh.Client, filePath, content string) error {
+	encoded := base64.StdEncoding.EncodeToString([]byte(content))
+	_, err := client.RunWithInput(strings.NewReader(encoded), fmt.Sprintf("base64 -d > %s", singleQuote(filePath)))
+	return err
+}
+
 func (d *QemuKvmDriver) sshFilePutContent(params interface{}, filePath string) error {
 	jcontent := jsonutils.Marshal(params).String()
-	cmd := buildSshFilePutContentCmd(filePath, jcontent)
-	out, err := d.sshRun(cmd)
+	err := putFileContentOverSSH(d.sshClient, filePath, jcontent)
 	if err != nil {
-		return errors.Wrapf(err, "sshFilePutContent %s", out)
+		return errors.Wrap(err, "sshFilePutContent")
 	}
 	return nil
 }
@@ -460,11 +466,10 @@ func DeployGuestFsOverSSH(client *ssh.Client, req *apis.DeployParams) (*apis.Dep
 		return nil, errors.Wrap(err, "clear previous deploy results")
 	}
 	params := jsonutils.Marshal(req).String()
-	cmd := buildSshFilePutContentCmd(DEPLOY_PARAMS_FILE, params)
-	if out, err := sshRun(cmd); err != nil {
-		return nil, errors.Wrapf(err, "copy deploy params: %s", strings.Join(out, "\n"))
+	if err := putFileContentOverSSH(client, DEPLOY_PARAMS_FILE, params); err != nil {
+		return nil, errors.Wrap(err, "copy deploy params")
 	}
-	cmd = fmt.Sprintf("%s --deploy-action deploy_guest_fs --deploy-params-file %s", DEPLOYER_BIN, DEPLOY_PARAMS_FILE)
+	cmd := fmt.Sprintf("%s --deploy-action deploy_guest_fs --deploy-params-file %s", DEPLOYER_BIN, DEPLOY_PARAMS_FILE)
 	out, err := sshRun(cmd)
 	if err != nil {
 		return nil, errors.Wrapf(err, "run deploy_guest_fs failed: %s", strings.Join(out, "\n"))
