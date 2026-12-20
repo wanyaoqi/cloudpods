@@ -3318,6 +3318,7 @@ func (s *SBaremetalServer) deployFs(tool *disktool.SSHPartitionTool, term *ssh.C
 
 const (
 	baremetalRemoteDeployTarGz = "/tmp/host_deployer_v1.tar.gz"
+	baremetalRemoteDeployTar   = "/tmp/host_deployer_v1.tar"
 	baremetalRemoteDeployBin   = "/opt/yunion/bin/host-deployer"
 )
 
@@ -3333,7 +3334,7 @@ func prepareRemoteHostDeployer(term *ssh.Client) error {
 	if _, err := term.RunWithInput(tarGz, "cat > "+baremetalRemoteDeployTarGz); err != nil {
 		return errors.Wrap(err, "copy deploy tar.gz to remote ramfs")
 	}
-	if _, err := term.Run("mkdir -p /opt && tar -xzf " + baremetalRemoteDeployTarGz + " -C /opt && rm -f " + baremetalRemoteDeployTarGz + " && test -x " + baremetalRemoteDeployBin); err != nil {
+	if _, err := term.Run("mkdir -p /opt && gzip -d " + baremetalRemoteDeployTarGz + " && tar -xf " + baremetalRemoteDeployTar + " -C /opt && rm -f " + baremetalRemoteDeployTar + " && test -x " + baremetalRemoteDeployBin); err != nil {
 		return errors.Wrap(err, "extract deploy tar.gz and check host-deployer binary")
 	}
 	return nil
