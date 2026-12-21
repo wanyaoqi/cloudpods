@@ -3243,6 +3243,21 @@ func (s *SBaremetalServer) SyncPartitionSize(term *ssh.Client, rootDisk *disktoo
 }
 
 func (s *SBaremetalServer) DoDeploy(tool *disktool.SSHPartitionTool, term *ssh.Client, data *api.SGuestDeployConfigOnHost, isInit bool) (*api.SDeployGuestFsResponse, error) {
+	if err := prepareRemoteHostDeployer(term); err != nil {
+		return nil, errors.Wrap(err, "prepare remote host-deployer")
+	}
+	deployDesc, err := s.baremetalDeployDesc(tool)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := qemu_kvm.ResizeFsOverSSH(term, &deployapi.ResizeFsParams{
+		DiskInfo:   &deployapi.DiskInfo{Path: deployDesc.Disks[0].Path},
+		GuestDesc:  deployDesc,
+		Hypervisor: api.HYPERVISOR_BAREMETAL,
+	}); err != nil {
+		return nil, errors.Wrap(err, "remote host-deployer resize_fs")
+	}
+
 	if data == nil {
 		data = &api.SGuestDeployConfigOnHost{}
 	}
@@ -3282,18 +3297,34 @@ func (s *SBaremetalServer) DoDeploy(tool *disktool.SSHPartitionTool, term *ssh.C
 	return s.deployFs(tool, term, deployInfo)
 }
 
-func (s *SBaremetalServer) deployFs(tool *disktool.SSHPartitionTool, term *ssh.Client, deployInfo *deployapi.DeployInfo) (*api.SDeployGuestFsResponse, error) {
+func (s *SBaremetalServer) baremetalDeployDesc(tool *disktool.SSHPartitionTool) (*deployapi.GuestDesc, error) {
+	if tool == nil || tool.GetRootDisk() == nil {
+		return nil, errors.Error("root disk is missing")
+	}
 	deployDesc, err := deployapi.GuestJsonDescToDeployDesc(s.desc)
 	if err != nil {
 		return nil, errors.Wrap(err, "To deploy desc fail")
 	}
+	if len(deployDesc.Disks) == 0 || deployDesc.Disks[0] == nil {
+		return nil, errors.Error("root disk description is missing")
+	}
+	devName := tool.GetRootDisk().GetDevName()
+	if devName == "" {
+		return nil, errors.Error("root disk device is missing")
+	}
 	deployDesc.Hypervisor = api.HYPERVISOR_BAREMETAL
+	deployDesc.Disks[0].Path = filepath.Join("/dev", strings.TrimPrefix(devName, "/dev/"))
+	return deployDesc, nil
+}
+
+func (s *SBaremetalServer) deployFs(tool *disktool.SSHPartitionTool, term *ssh.Client, deployInfo *deployapi.DeployInfo) (*api.SDeployGuestFsResponse, error) {
+	deployDesc, err := s.baremetalDeployDesc(tool)
+	if err != nil {
+		return nil, err
+	}
 	deployDesc, err = s.reIndexDescNics(term, deployDesc)
 	if err != nil {
 		return nil, errors.Wrap(err, "reIndexDescNics")
-	}
-	if err := prepareRemoteHostDeployer(term); err != nil {
-		return nil, errors.Wrap(err, "prepare remote host-deployer")
 	}
 	params := &deployapi.DeployParams{
 		GuestDesc:  deployDesc,
