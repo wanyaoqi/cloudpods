@@ -41,9 +41,10 @@ menuentry 'YunionOS for PXE' --class os {
 }
 
 var (
-	BOOT_EFI_MATCHER = "(hd*,gpt*)/EFI/BOOT/BOOTX64.EFI (hd*,msdos*)/EFI/BOOT/BOOTX64.EFI (hd*,gpt*)/EFI/BOOT/BOOTAA64.EFI (hd*,msdos*)/EFI/BOOT/BOOTAA64.EFI"
-	GRUB_EFI_MATCHER = "(md*)/EFI/*/shimx64.efi (md*)/EFI/*/grubx64.efi (hd*,gpt*)/EFI/*/shimx64.efi (hd*,msdos*)/EFI/*/shimx64.efi (hd*,gpt*)/EFI/*/grubx64.efi (hd*,msdos*)/EFI/*/grubx64.efi (hd*,gpt*)/EFI/*/shimaa64.efi (hd*,msdos*)/EFI/*/shimaa64.efi (hd*,gpt*)/EFI/*/grubaa64.efi (hd*,msdos*)/EFI/*/grubaa64.efi"
-	GRUB_CFG_MATCHER = "(md*)/boot/*/grub.cfg (md*)/*/grub.cfg (md*)/grub.cfg (md*)/EFI/*/grub.cfg (md*)/EFI/*/*/grub.cfg (hd*,gpt*)/boot/*/grub.cfg (hd*,gpt*)/*/grub.cfg (hd*,gpt*)/grub.cfg (hd*,gpt*)/EFI/*/grub.cfg (hd*,gpt*)/EFI/*/*/grub.cfg (hd*,msdos*)/boot/*/grub.cfg (hd*,msdos*)/*/grub.cfg (hd*,msdos*)/grub.cfg (hd*,msdos*)/EFI/*/grub.cfg (hd*,msdos*)/EFI/*/*/grub.cfg"
+	WINDOWS_EFI_MATCHER = "(hd*,gpt*)/EFI/Microsoft/Boot/bootmgfw.efi (hd*,msdos*)/EFI/Microsoft/Boot/bootmgfw.efi"
+	BOOT_EFI_MATCHER    = "(hd*,gpt*)/EFI/BOOT/BOOTX64.EFI (hd*,msdos*)/EFI/BOOT/BOOTX64.EFI (hd*,gpt*)/EFI/BOOT/BOOTAA64.EFI (hd*,msdos*)/EFI/BOOT/BOOTAA64.EFI"
+	GRUB_EFI_MATCHER    = "(md*)/EFI/*/shimx64.efi (md*)/EFI/*/grubx64.efi (hd*,gpt*)/EFI/*/shimx64.efi (hd*,msdos*)/EFI/*/shimx64.efi (hd*,gpt*)/EFI/*/grubx64.efi (hd*,msdos*)/EFI/*/grubx64.efi (hd*,gpt*)/EFI/*/shimaa64.efi (hd*,msdos*)/EFI/*/shimaa64.efi (hd*,gpt*)/EFI/*/grubaa64.efi (hd*,msdos*)/EFI/*/grubaa64.efi"
+	GRUB_CFG_MATCHER    = "(md*)/boot/*/grub.cfg (md*)/*/grub.cfg (md*)/grub.cfg (md*)/EFI/*/grub.cfg (md*)/EFI/*/*/grub.cfg (hd*,gpt*)/boot/*/grub.cfg (hd*,gpt*)/*/grub.cfg (hd*,gpt*)/grub.cfg (hd*,gpt*)/EFI/*/grub.cfg (hd*,gpt*)/EFI/*/*/grub.cfg (hd*,msdos*)/boot/*/grub.cfg (hd*,msdos*)/*/grub.cfg (hd*,msdos*)/grub.cfg (hd*,msdos*)/EFI/*/grub.cfg (hd*,msdos*)/EFI/*/*/grub.cfg"
 )
 
 // REF: https://github.com/bluebanquise/infrastructure/blob/master/packages/bluebanquise-ipxe/grub2-efi-autofind.cfg
@@ -58,6 +59,36 @@ insmod regexp
 insmod xfs
 insmod mdraid1x
 insmod mdraid09
+
+echo
+if [ "$grub_platform" = "efi" ]; then
+	echo "======================= Searching for Windows EFI boot manager ====="
+	for efi in %s; do
+		if [ -e "$efi" ]; then
+			regexp --set=1:root '^\(([^)]+)\)/' "${efi}"
+			echo "Found Windows Boot Manager: $efi"
+			chainloader "$efi"
+			boot
+		fi
+	done
+fi
+
+if [ "$grub_platform" = "pc" ]; then
+	insmod ntfs
+	echo "======================= Detecting Windows BIOS boot partitions ===="
+	for bootmgr in (hd*,msdos*)/bootmgr; do
+		if [ -e "$bootmgr" ]; then
+			regexp --set=1:winpart '^\(([^)]+)\)/' "$bootmgr"
+			if [ -e "$winpart/Boot/BCD" ]; then
+				echo "Found Windows BIOS boot partition: $winpart"
+				menuentry "Windows BIOS on ${winpart}" "${winpart}" {
+					set root="${2}"
+					chainloader +1
+				}
+			fi
+		fi
+	done
+fi
 
 echo
 echo "======================= lsmod ======================================="
@@ -161,7 +192,7 @@ sleep 4s
 `
 
 func GetAutoFindConfig() string {
-	return fmt.Sprintf(autoFindCfg, BOOT_EFI_MATCHER, BOOT_EFI_MATCHER, GRUB_EFI_MATCHER, GRUB_EFI_MATCHER, GRUB_CFG_MATCHER, GRUB_CFG_MATCHER)
+	return fmt.Sprintf(autoFindCfg, WINDOWS_EFI_MATCHER, BOOT_EFI_MATCHER, BOOT_EFI_MATCHER, GRUB_EFI_MATCHER, GRUB_EFI_MATCHER, GRUB_CFG_MATCHER, GRUB_CFG_MATCHER)
 }
 
 // REF: https://archived.forum.manjaro.org/t/detecting-efi-files-and-booting-them-from-grub/38083
