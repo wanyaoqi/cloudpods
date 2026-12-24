@@ -79,12 +79,16 @@ if [ "$grub_platform" = "pc" ]; then
 	for bootmgr in (hd*,msdos*)/bootmgr; do
 		if [ -e "$bootmgr" ]; then
 			regexp --set=1:winpart '^\(([^)]+)\)/' "$bootmgr"
+			winpart="($winpart)"
+			echo "Found Windows boot manager file: $bootmgr"
 			if [ -e "$winpart/Boot/BCD" ]; then
 				echo "Found Windows BIOS boot partition: $winpart"
 				menuentry "Windows BIOS on ${winpart}" "${winpart}" {
 					set root="${2}"
 					chainloader +1
 				}
+			else
+				echo "Windows BCD not found on $winpart"
 			fi
 		fi
 	done
