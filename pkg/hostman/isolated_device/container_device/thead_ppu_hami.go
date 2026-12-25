@@ -74,30 +74,23 @@ func (m *tHeadPPUHamiManager) GetContainerExtraConfigures(devs []*hostapi.Contai
 		log.Errorf("t-head ppu hami configuration: %v", err)
 		return nil, nil
 	}
-	return envs, mounts
-}
-
-func (m *tHeadPPUHamiManager) ConfigureContainer(devs []*hostapi.ContainerDevice, homeDir string, config *runtimeapi.ContainerConfig) error {
-	envs, mounts, err := m.extraConfigures(devs)
-	if err != nil {
-		return err
-	}
-	if len(envs) == 0 {
-		return nil
-	}
 	for _, mount := range mounts {
 		if path.Ext(mount.HostPath) == ".so" {
 			if err := procutils.NewRemoteCommandAsFarAsPossible("test", "-f", mount.HostPath, "-a", "-r", mount.HostPath).Run(); err != nil {
-				return errors.Wrapf(err, "t-head ppu shim must be a readable regular file: %s", mount.HostPath)
+				log.Errorf("t-head ppu shim must be a readable regular file: %s: %v", mount.HostPath, err)
+				return nil, nil
 			}
 		}
 	}
-	if err := prepareTHeadPpuHamiLedger(homeDir, config, ensureTHeadPpuHamiLedgerFile); err != nil {
-		return err
+	if err := prepareTHeadPpuHamiLedger(homeDir, ensureTHeadPpuHamiLedgerFile); err != nil {
+		log.Errorf("prepare t-head ppu ledger: %v", err)
+		return nil, nil
 	}
-	config.Envs = mergeTHeadPpuHamiEnvs(config.Envs, envs)
-	config.Mounts = append(config.Mounts, mounts...)
-	return nil
+	mounts = append(mounts, &runtimeapi.Mount{
+		HostPath:      path.Join(homeDir, "thead-hami", "usage-ledger"),
+		ContainerPath: path.Join(tHeadPpuHamiLedgerDir, "usage-ledger"),
+	})
+	return envs, mounts
 }
 
 func ensureTHeadPpuHamiLedgerFile(ledgerPath string) error {

@@ -1,12 +1,10 @@
 package container_device
 
 import (
-	"fmt"
 	"path"
 	"sort"
 	"strconv"
 	"strings"
-	"unicode"
 
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 
@@ -75,55 +73,13 @@ func buildTHeadPpuHamiExtraConfigures(devs []*hostapi.ContainerIsolatedDevice, s
 	return envs, mounts, nil
 }
 
-func prepareTHeadPpuHamiLedger(homeDir string, config *runtimeapi.ContainerConfig, prepare func(string) error) error {
-	if config == nil || config.Metadata == nil {
-		return errors.Errorf("t-head ppu hami requires container metadata")
+func prepareTHeadPpuHamiLedger(homeDir string, prepare func(string) error) error {
+	if !path.IsAbs(homeDir) {
+		return errors.Errorf("invalid t-head ppu hami container home")
 	}
-	name := config.Metadata.Name
-	if !path.IsAbs(homeDir) || name == "" || name == "." || name == ".." || path.Base(name) != name {
-		return errors.Errorf("invalid t-head ppu hami container home or name")
-	}
-	ledgerPath := path.Join(homeDir, "thead-hami", name, fmt.Sprint(config.Metadata.Attempt), "usage-ledger")
+	ledgerPath := path.Join(homeDir, "thead-hami", "usage-ledger")
 	if err := prepare(ledgerPath); err != nil {
 		return errors.Wrapf(err, "prepare t-head ppu ledger %s", ledgerPath)
 	}
-	config.Mounts = append(config.Mounts, &runtimeapi.Mount{HostPath: ledgerPath, ContainerPath: path.Join(tHeadPpuHamiLedgerDir, "usage-ledger")})
 	return nil
-}
-
-func mergeTHeadPpuHamiEnvs(existing, injected []*runtimeapi.KeyValue) []*runtimeapi.KeyValue {
-	overrides := make(map[string]bool, len(injected))
-	preload := ""
-	for _, env := range injected {
-		overrides[env.Key] = true
-		if env.Key == "LD_PRELOAD" {
-			preload = env.Value
-		}
-	}
-	result := make([]*runtimeapi.KeyValue, 0, len(existing)+len(injected))
-	for _, env := range existing {
-		if env.Key == "LD_PRELOAD" {
-			preload += ":" + env.Value
-		}
-		if overrides[env.Key] || strings.HasPrefix(env.Key, "HGGC_DEVICE_MEMORY_LIMIT") || strings.HasPrefix(env.Key, "HGGC_DEVICE_SM_LIMIT") {
-			continue
-		}
-		result = append(result, env)
-	}
-	seen := map[string]bool{}
-	libraries := []string{}
-	for _, library := range strings.FieldsFunc(preload, func(char rune) bool { return char == ':' || unicode.IsSpace(char) }) {
-		if !seen[library] {
-			seen[library] = true
-			libraries = append(libraries, library)
-		}
-	}
-	for _, env := range injected {
-		value := *env
-		if value.Key == "LD_PRELOAD" {
-			value.Value = strings.Join(libraries, ":")
-		}
-		result = append(result, &value)
-	}
-	return result
 }

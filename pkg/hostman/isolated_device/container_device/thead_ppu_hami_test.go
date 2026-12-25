@@ -8,8 +8,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
-
 	hostapi "yunion.io/x/onecloud/pkg/apis/host"
 )
 
@@ -102,41 +100,6 @@ func TestBuildTHeadPpuHamiRejectsInvalidConfiguration(t *testing.T) {
 	assert.Empty(t, mounts)
 }
 
-func TestMergeTHeadPpuHamiEnvs(t *testing.T) {
-	existing := []*runtimeapi.KeyValue{
-		{Key: "LD_PRELOAD", Value: "/peer.so /hook.so:/peer.so"},
-		{Key: "LD_PRELOAD", Value: "/extra.so"},
-		{Key: "HGGC_DEVICE_MEMORY_LIMIT", Value: "99999"},
-		{Key: "HGGC_DEVICE_MEMORY_LIMIT_7", Value: "99999"},
-		{Key: "HGGC_DEVICE_SM_LIMIT_0", Value: "100"},
-		{Key: "HGGC_LEDGER_PATH", Value: "/shared-ledger"},
-		{Key: "CUDA_VISIBLE_DEVICES", Value: "3"},
-		{Key: "LIBHGGC_LOG_LEVEL", Value: "2"},
-	}
-	injected := []*runtimeapi.KeyValue{
-		{Key: "LD_PRELOAD", Value: "/hook.so:/quota.so"},
-		{Key: "HGGC_DEVICE_MEMORY_LIMIT_0", Value: "4096"},
-		{Key: "HGGC_DEVICE_SM_LIMIT_0", Value: "25"},
-		{Key: "HGGC_LEDGER_PATH", Value: "/private-ledger"},
-		{Key: "CUDA_VISIBLE_DEVICES", Value: "0"},
-	}
-	values := map[string]string{}
-	for _, env := range mergeTHeadPpuHamiEnvs(existing, injected) {
-		_, duplicate := values[env.Key]
-		assert.False(t, duplicate, env.Key)
-		values[env.Key] = env.Value
-	}
-	assert.Equal(t, "/hook.so:/quota.so:/peer.so:/extra.so", values["LD_PRELOAD"])
-	assert.Equal(t, "4096", values["HGGC_DEVICE_MEMORY_LIMIT_0"])
-	assert.Equal(t, "25", values["HGGC_DEVICE_SM_LIMIT_0"])
-	assert.Equal(t, "/private-ledger", values["HGGC_LEDGER_PATH"])
-	assert.Equal(t, "0", values["CUDA_VISIBLE_DEVICES"])
-	assert.Equal(t, "2", values["LIBHGGC_LOG_LEVEL"])
-	assert.NotContains(t, values, "HGGC_DEVICE_MEMORY_LIMIT")
-	assert.NotContains(t, values, "HGGC_DEVICE_MEMORY_LIMIT_7")
-	assert.Equal(t, "/hook.so:/quota.so", injected[0].Value)
-}
-
 func TestTHeadPpuHamiLedgerIsolation(t *testing.T) {
 	home := t.TempDir()
 	prepare := func(ledgerPath string) error {
@@ -149,39 +112,13 @@ func TestTHeadPpuHamiLedgerIsolation(t *testing.T) {
 		}
 		return file.Close()
 	}
-	paths := map[string]bool{}
-	for _, metadata := range []*runtimeapi.ContainerMetadata{
-		{Name: "worker", Attempt: 0},
-		{Name: "worker", Attempt: 1},
-		{Name: "sidecar", Attempt: 0},
-	} {
-		config := &runtimeapi.ContainerConfig{Metadata: metadata}
-		err := prepareTHeadPpuHamiLedger(home, config, prepare)
-		require.NoError(t, err)
-		require.Len(t, config.Mounts, 1)
-		mount := config.Mounts[0]
-		assert.Equal(t, tHeadPpuHamiLedgerDir+"/usage-ledger", mount.ContainerPath)
-		assert.False(t, mount.Readonly)
-		assert.False(t, paths[mount.HostPath])
-		paths[mount.HostPath] = true
-		ledger := mount.HostPath
-		require.NoError(t, os.WriteFile(ledger, []byte("existing usage"), 0600))
-		require.NoError(t, prepareTHeadPpuHamiLedger(home, config, prepare))
-		content, err := os.ReadFile(ledger)
-		require.NoError(t, err)
-		assert.Equal(t, "existing usage", string(content))
-	}
-	for _, config := range []*runtimeapi.ContainerConfig{
-		nil,
-		{},
-		{Metadata: &runtimeapi.ContainerMetadata{}},
-		{Metadata: &runtimeapi.ContainerMetadata{Name: ".."}},
-		{Metadata: &runtimeapi.ContainerMetadata{Name: "../worker"}},
-	} {
-		require.Error(t, prepareTHeadPpuHamiLedger(home, config, prepare))
-	}
-	require.Error(t, prepareTHeadPpuHamiLedger("relative", &runtimeapi.ContainerConfig{Metadata: &runtimeapi.ContainerMetadata{Name: "worker"}}, prepare))
-	config := &runtimeapi.ContainerConfig{Metadata: &runtimeapi.ContainerMetadata{Name: "worker"}}
-	require.Error(t, prepareTHeadPpuHamiLedger(home, config, func(string) error { return os.ErrPermission }))
-	assert.Empty(t, config.Mounts)
+	ledger := filepath.Join(home, "thead-hami", "usage-ledger")
+	require.NoError(t, prepareTHeadPpuHamiLedger(home, prepare))
+	require.NoError(t, os.WriteFile(ledger, []byte("existing usage"), 0600))
+	require.NoError(t, prepareTHeadPpuHamiLedger(home, prepare))
+	content, err := os.ReadFile(ledger)
+	require.NoError(t, err)
+	assert.Equal(t, "existing usage", string(content))
+	require.Error(t, prepareTHeadPpuHamiLedger("relative", prepare))
+	require.Error(t, prepareTHeadPpuHamiLedger(home, func(string) error { return os.ErrPermission }))
 }

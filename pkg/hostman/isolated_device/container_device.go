@@ -112,10 +112,6 @@ type IContainerDeviceReleaseManager interface {
 	ReleaseContainerDevices(devs []*hostapi.ContainerDevice)
 }
 
-type IContainerDeviceConfigManager interface {
-	ConfigureContainer(devs []*hostapi.ContainerDevice, homeDir string, config *runtimeapi.ContainerConfig) error
-}
-
 type IContainerCDIManager interface {
 	GetKind() apis.ContainerCDIKind
 	GetSpecFilePath() string

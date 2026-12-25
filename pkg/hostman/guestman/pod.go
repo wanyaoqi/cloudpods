@@ -2500,12 +2500,6 @@ func (s *sPodGuestInstance) getIsolatedDeviceExtraConfig(spec *hostapi.Container
 	}
 	for _, devMan := range restDevTypeOrder {
 		devs := restDevsByType[devMan]
-		if configManager, ok := devMan.(isolated_device.IContainerDeviceConfigManager); ok {
-			if err := configManager.ConfigureContainer(devs, s.HomeDir(), ctrCfg); err != nil {
-				return errors.Wrapf(err, "configure container device %s", devMan.GetRegisterType())
-			}
-			continue
-		}
 		envs, mounts := devMan.GetContainerExtraConfigures(devs, s.HomeDir())
 		if len(envs) > 0 {
 			ctrCfg.Envs = append(ctrCfg.Envs, envs...)
