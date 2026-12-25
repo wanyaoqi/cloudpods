@@ -52,6 +52,7 @@ const (
 	ContainerDeviceTypeHygonDcuHami    ContainerDeviceType = api.CONTAINER_DEV_HYGON_DCU_HAMI
 	ContainerDeviceTypeIluvatarGpu     ContainerDeviceType = api.CONTAINER_DEV_ILUVATAR_GPU
 	ContainerDeviceTypeTHeadPpu        ContainerDeviceType = api.CONTAINER_DEV_THEAD_PPU
+	ContainerDeviceTypeTHeadPpuHami    ContainerDeviceType = api.CONTAINER_DEV_THEAD_PPU_HAMI
 	ContainerDeviceTypeKunlunxinXpu    ContainerDeviceType = api.CONTAINER_DEV_KUNLUNXIN_XPU
 	ContainerDeviceTypeMthreadsGpu     ContainerDeviceType = api.CONTAINER_DEV_MTHREADS_GPU
 	ContainerDeviceTypeMthreadsGpuHami ContainerDeviceType = api.CONTAINER_DEV_MTHREADS_GPU_HAMI
@@ -109,6 +110,10 @@ type IContainerDeviceManager interface {
 // IContainerDeviceReleaseManager is implemented by device managers that need cleanup on container delete.
 type IContainerDeviceReleaseManager interface {
 	ReleaseContainerDevices(devs []*hostapi.ContainerDevice)
+}
+
+type IContainerDeviceConfigManager interface {
+	ConfigureContainer(devs []*hostapi.ContainerDevice, homeDir string, config *runtimeapi.ContainerConfig) error
 }
 
 type IContainerCDIManager interface {
