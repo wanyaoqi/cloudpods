@@ -2182,14 +2182,17 @@ func (s *SKVMGuestInstance) StartDelete(ctx context.Context, migrated bool) erro
 
 // Keep the guest directory on failure so cleanup can be retried with its desc.
 func (s *SKVMGuestInstance) cleanupGuestNics() error {
+	log.Errorf("cleanupGuestNicss start")
 	var errs []error
 	for _, nic := range s.Desc.Nics {
+		log.Errorf("nic is %s", nic.Ifname)
 		dev := s.manager.GetHost().GetBridgeDev(nic.Bridge)
 		if dev == nil {
 			bridge := nic.Bridge
 			if nic.Vpc.Provider == api.VPC_PROVIDER_OVN {
 				bridge = options.HostOptions.OvnIntegrationBridge
 			}
+			log.Errorf("del port %s %s", bridge, nic.Ifname)
 			out, err := procutils.NewRemoteCommandAsFarAsPossible(
 				"ovs-vsctl", "--", "--if-exists", "del-port", bridge, nic.Ifname,
 			).Output()
@@ -2199,6 +2202,7 @@ func (s *SKVMGuestInstance) cleanupGuestNics() error {
 			continue
 		}
 		scriptPath := s.getNicDownScriptPath(nic)
+		log.Errorf("script down %s ", scriptPath)
 		out, err := procutils.NewRemoteCommandAsFarAsPossible("bash", scriptPath).Output()
 		if err != nil {
 			errs = append(errs, errors.Wrapf(err, "run nic down script %s: %s", scriptPath, out))
@@ -2442,9 +2446,9 @@ func (s *SKVMGuestInstance) scriptStart(ctx context.Context) error {
 }
 
 func (s *SKVMGuestInstance) scriptStop() bool {
-	_, err := procutils.NewRemoteCommandAsFarAsPossible("bash", s.GetStopScriptPath()).Output()
+	out, err := procutils.NewRemoteCommandAsFarAsPossible("bash", s.GetStopScriptPath()).Output()
 	if err != nil {
-		log.Errorln(err)
+		log.Errorf("stopvm failed: %s %s", out, err)
 		return false
 	}
 	return true
