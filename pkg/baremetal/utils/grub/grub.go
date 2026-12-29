@@ -83,13 +83,11 @@ if [ "$grub_platform" = "pc" ]; then
 			echo "Found Windows boot manager file: $bootmgr"
 			if [ -e "$winpart/Boot/BCD" ]; then
 				echo "Found Windows BIOS boot partition: $winpart"
-				sleep 20
 				set root="$winpart"
 				chainloader +1
 				boot
 			else
 				echo "Windows BCD not found on $winpart"
-				sleep 20
 			fi
 		fi
 	done
