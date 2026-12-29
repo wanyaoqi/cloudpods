@@ -85,7 +85,12 @@ func GetBridges() []string {
 
 func RemovePortFromBridge(brname, port string) {
 	log.Infof("remove_port_from_bridge %s %s", brname, port)
-	if err := procutils.NewCommand("ovs-vsctl", "del-port", brname, port).Run(); err != nil {
+	args := []string{"del-port"}
+	if brname != "" {
+		args = append(args, brname)
+	}
+	args = append(args, port)
+	if err := procutils.NewCommand("ovs-vsctl", args...).Run(); err != nil {
 		log.Errorln(err)
 	}
 }
@@ -110,8 +115,6 @@ func CleanHiddenPorts(brname string) {
 		name := ovsDBRowValueString(row, 0)
 		interfaceType := ovsDBRowValueString(row, 1)
 		interfaceError := ovsDBRowValueString(row, 2)
-		log.Errorf("remove OVS interface %s %s %s", name, interfaceType, interfaceError)
-
 		nameOK := name != ""
 		typeOK := (interfaceType == "") || (interfaceType == "system")
 		errOK := strings.Contains(interfaceError, "could not open network device") &&
@@ -142,10 +145,7 @@ func ovsDBRowValueString(row jsonutils.JSONObject, index int) string {
 }
 
 func CleanAllHiddenPorts() {
-	brs := GetBridges()
-	for _, br := range brs {
-		CleanHiddenPorts(br)
-	}
+	CleanHiddenPorts("")
 }
 
 // WHY normalize ovs-db host?
