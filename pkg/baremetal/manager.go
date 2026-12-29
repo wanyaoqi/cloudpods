@@ -3118,23 +3118,23 @@ func (s *SBaremetalServer) DoPartitionDisk(tool *disktool.SSHPartitionTool, term
 	}
 
 	if len(disks) > diskOffset {
-		if strings.EqualFold(s.GetOsName(), "windows") {
-			log.Infof("Skip extra partition creation for Windows root disk")
-		} else {
-			for _, disk := range disks[diskOffset:] {
-				sz, err := disk.Int("size")
-				if err != nil {
-					sz = -1
-				}
-				fs, _ := disk.GetString("fs")
-				uuid, _ := disk.GetString("disk_id")
-				driver, _ := disk.GetString("driver")
-				log.Infof("Create partition %d %s", sz, fs)
-				if err := tool.CreatePartition(-1, sz, fs, true, driver, uuid); err != nil {
-					return rootDisk, nil, errors.Wrapf(err, "Fail to create disk %s", disk.String())
-				}
-			}
-		}
+		//if strings.EqualFold(s.GetOsName(), "windows") {
+		//	log.Infof("Skip extra partition creation for Windows root disk")
+		//} else {
+		//	for _, disk := range disks[diskOffset:] {
+		//		sz, err := disk.Int("size")
+		//		if err != nil {
+		//			sz = -1
+		//		}
+		//		fs, _ := disk.GetString("fs")
+		//		uuid, _ := disk.GetString("disk_id")
+		//		driver, _ := disk.GetString("driver")
+		//		log.Infof("Create partition %d %s", sz, fs)
+		//		if err := tool.CreatePartition(-1, sz, fs, true, driver, uuid); err != nil {
+		//			return rootDisk, nil, errors.Wrapf(err, "Fail to create disk %s", disk.String())
+		//		}
+		//	}
+		//}
 	}
 	log.Infof("Finish create partitions")
 
@@ -3186,23 +3186,23 @@ func (s *SBaremetalServer) DoRebuildRootDisk(tool *disktool.SSHPartitionTool, te
 		return rd, nil, fmt.Errorf("Fail to resize root to %d, err: %v", rootSize, err)
 	}
 	if len(disks) > 1 {
-		if strings.EqualFold(s.GetOsName(), "windows") {
-			log.Infof("Skip extra partition creation for Windows root disk")
-		} else {
-			for _, disk := range disks[1:] {
-				sz, err := disk.Int("size")
-				if err != nil {
-					sz = -1
-				}
-				fs, _ := disk.GetString("fs")
-				uuid, _ := disk.GetString("disk_id")
-				log.Infof("Create partition %d %s", sz, fs)
-				if err := rd.CreatePartition(sz, fs, false, uuid); err != nil {
-					log.Errorf("Rebuild root create (%s, %d, %s) partition error: %v", uuid, sz, fs, err)
-					break
-				}
-			}
-		}
+		//if strings.EqualFold(s.GetOsName(), "windows") {
+		//	log.Infof("Skip extra partition creation for Windows root disk")
+		//} else {
+		//	for _, disk := range disks[1:] {
+		//		sz, err := disk.Int("size")
+		//		if err != nil {
+		//			sz = -1
+		//		}
+		//		fs, _ := disk.GetString("fs")
+		//		uuid, _ := disk.GetString("disk_id")
+		//		log.Infof("Create partition %d %s", sz, fs)
+		//		if err := rd.CreatePartition(sz, fs, false, uuid); err != nil {
+		//			log.Errorf("Rebuild root create (%s, %d, %s) partition error: %v", uuid, sz, fs, err)
+		//			break
+		//		}
+		//	}
+		//}
 	}
 	log.Infof("Finish create partitions")
 
