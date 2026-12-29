@@ -86,9 +86,10 @@ type SHostInfo struct {
 	isRegistered bool
 	// IsRegistered     chan struct{}
 	// registerCallback func()
-	stopped bool
-	isLoged bool
-	saved   bool
+	stopped               bool
+	isLoged               bool
+	saved                 bool
+	ovsPortCleanupStarted bool
 
 	Cpu                 *SCPUInfo
 	Mem                 *SMemory
@@ -2455,10 +2456,33 @@ func (h *SHostInfo) onSucc() {
 		// 	h.registerCallback()
 		// }
 		h.isRegistered = true
+		h.startOvsPortCleanup()
 
 		// Notify caller, host register is success
 		// close(h.IsRegistered)
 	}
+}
+
+func (h *SHostInfo) startOvsPortCleanup() {
+	if h.ovsPortCleanupStarted {
+		return
+	}
+	h.ovsPortCleanupStarted = true
+	go func() {
+		hostbridge.CleanDeletedPorts(options.HostOptions.BridgeDriver)
+		const cleanupInterval = 5 * time.Minute
+		ticker := time.NewTicker(cleanupInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				if h.stopped {
+					return
+				}
+				hostbridge.CleanDeletedPorts(options.HostOptions.BridgeDriver)
+			}
+		}
+	}()
 }
 
 func (h *SHostInfo) AppendHostError(content string) {
