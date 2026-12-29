@@ -50,7 +50,6 @@ import (
 	deployapi "yunion.io/x/onecloud/pkg/hostman/hostdeployer/apis"
 	"yunion.io/x/onecloud/pkg/hostman/hostdeployer/deployclient"
 	"yunion.io/x/onecloud/pkg/hostman/hostinfo"
-	"yunion.io/x/onecloud/pkg/hostman/hostinfo/hostbridge"
 	"yunion.io/x/onecloud/pkg/hostman/hostinfo/hostconsts"
 	"yunion.io/x/onecloud/pkg/hostman/hostutils"
 	"yunion.io/x/onecloud/pkg/hostman/isolated_device"
@@ -807,7 +806,7 @@ func (s *SKVMGuestInstance) asyncScriptStart(ctx context.Context, params interfa
 		return nil, errors.Wrap(err, "asyncScriptStart init desc")
 	}
 
-	hostbridge.CleanDeletedPorts(options.HostOptions.BridgeDriver)
+	//hostbridge.CleanDeletedPorts(options.HostOptions.BridgeDriver)
 	time.Sleep(100 * time.Millisecond)
 
 	var isStarted, tried = false, 0
