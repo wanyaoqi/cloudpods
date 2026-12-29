@@ -20,9 +20,9 @@ import (
 	"regexp"
 	"strings"
 
+	"yunion.io/x/jsonutils"
 	"yunion.io/x/log"
 	"yunion.io/x/pkg/errors"
-	"yunion.io/x/pkg/utils"
 
 	"yunion.io/x/onecloud/pkg/util/procutils"
 	"yunion.io/x/onecloud/pkg/util/regutils2"
@@ -91,14 +91,50 @@ func RemovePortFromBridge(brname, port string) {
 }
 
 func CleanHiddenPorts(brname string) {
-	// BUG patch ports are not included in dpPorts
-	dbPorts := GetDbPorts(brname)
-	dpPorts := GetDpPorts(brname)
-	for _, p := range dbPorts {
-		if !utils.IsInStringArray(p, dpPorts) {
-			RemovePortFromBridge(brname, p)
+	output, err := procutils.NewCommand("ovs-vsctl", "--format=json", "--columns=name,type,error", "list", "Interface").Output()
+	if err != nil {
+		log.Errorf("list OVS interfaces: %v", err)
+		return
+	}
+	data, err := jsonutils.Parse(output)
+	if err != nil {
+		log.Errorf("parse OVS interfaces: %v", err)
+		return
+	}
+	rows, err := data.GetArray("data")
+	if err != nil {
+		log.Errorf("get OVS interface rows: %v", err)
+		return
+	}
+	for _, row := range rows {
+		name := ovsDBValueString(row, "name")
+		interfaceType := ovsDBValueString(row, "type")
+		interfaceError := ovsDBValueString(row, "error")
+
+		nameOK := name != ""
+		typeOK := (interfaceType == "") || (interfaceType == "system")
+		errOK := strings.Contains(interfaceError, "could not open network device") &&
+			strings.Contains(interfaceError, "No such device")
+
+		if nameOK && typeOK && errOK {
+			RemovePortFromBridge(brname, name)
 		}
 	}
+}
+
+func ovsDBValueString(row jsonutils.JSONObject, column string) string {
+	value, err := row.Get(column)
+	if err != nil {
+		return ""
+	}
+	if set, ok := value.(*jsonutils.JSONArray); ok && set.Length() == 2 {
+		value, err = set.GetAt(1)
+		if err != nil {
+			return ""
+		}
+	}
+	result, _ := value.GetString()
+	return result
 }
 
 func CleanAllHiddenPorts() {
