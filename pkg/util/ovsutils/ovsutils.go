@@ -110,6 +110,7 @@ func CleanHiddenPorts(brname string) {
 		name := ovsDBValueString(row, "name")
 		interfaceType := ovsDBValueString(row, "type")
 		interfaceError := ovsDBValueString(row, "error")
+		log.Errorf("remove OVS interface %s %s %s", name, interfaceType, interfaceError)
 
 		nameOK := name != ""
 		typeOK := (interfaceType == "") || (interfaceType == "system")
