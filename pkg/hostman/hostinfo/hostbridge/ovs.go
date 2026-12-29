@@ -241,23 +241,23 @@ func (o *SOVSBridgeDriver) getDownScripts(nic *desc.SGuestNetwork, isVolatileHos
 		vlan   = nic.Vlan
 	)
 
+	if nic.Vpc.Provider == compute.VPC_PROVIDER_OVN {
+		bridge = options.HostOptions.OvnIntegrationBridge
+	}
+
 	s := "#!/bin/bash\n\n"
 	s += fmt.Sprintf("SWITCH='%s'\n", bridge)
 	s += fmt.Sprintf("IF='%s'\n", ifname)
 	s += fmt.Sprintf("IP='%s'\n", ip)
 	s += fmt.Sprintf("MAC='%s'\n", mac)
 	s += fmt.Sprintf("VLAN_ID=%d\n", vlan)
-	s += "PORT=$(ovs-ofctl show $SWITCH | grep -w $IF)\n"
-	s += "if [ $? -ne '0' ]; then\n"
-	s += "    exit 0\n"
-	s += "fi\n"
-	s += "OFCTL=$(ovs-vsctl get-controller $SWITCH)\n"
-	s += "PORT=$(echo $PORT | awk 'BEGIN{FS=\"(\"}{print $1}')\n"
-	s += "ip link set dev $IF down\n"
-	s += "ovs-vsctl -- --if-exists del-port $SWITCH $IF\n"
+	// The TAP device may already be gone after QEMU exits. Always remove
+	// its OVSDB port, even when no usable OpenFlow port exists.
+	s += "ip link set dev \"$IF\" down 2>/dev/null || true\n"
+	s += "ovs-vsctl -- --if-exists del-port \"$SWITCH\" \"$IF\" || exit $?\n"
 	if nic.Driver != compute.NETWORK_DRIVER_VFIO {
 		if nic.Vpc.Provider != compute.VPC_PROVIDER_OVN && len(options.HostOptions.SRIOVNics) > 0 {
-			s += fmt.Sprintf("bridge fdb del %s dev %s\n", nic.Mac, o.inter.String())
+			s += fmt.Sprintf("bridge fdb del %s dev %s 2>/dev/null || true\n", nic.Mac, o.inter.String())
 		}
 	}
 	return s, nil

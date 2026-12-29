@@ -2164,6 +2164,9 @@ func (s *SKVMGuestInstance) CleanDirtyGuest(ctx context.Context) error {
 		s.ForceStop()
 		time.Sleep(time.Second * 1)
 	}
+	if err := s.cleanupGuestNics(); err != nil {
+		return err
+	}
 	return s.Delete(ctx, false, true)
 }
 
@@ -2172,15 +2175,28 @@ func (s *SKVMGuestInstance) StartDelete(ctx context.Context, migrated bool) erro
 		s.ForceStop()
 		time.Sleep(time.Second * 1)
 	}
-	// ensure interface down
-	for i := range s.Desc.Nics {
-		scriptPath := s.getNicDownScriptPath(s.Desc.Nics[i])
-		out, err := procutils.NewRemoteCommandAsFarAsPossible("bash", scriptPath).Output()
-		if err != nil {
-			log.Errorf("failed run nic down script %s: %s", out, err)
-		}
+	if err := s.cleanupGuestNics(); err != nil {
+		return err
 	}
 	return s.Delete(ctx, migrated, false)
+}
+
+// Keep the guest directory on failure so cleanup can be retried with its desc.
+func (s *SKVMGuestInstance) cleanupGuestNics() error {
+	var errs []error
+	for _, nic := range s.Desc.Nics {
+		dev := s.manager.GetHost().GetBridgeDev(nic.Bridge)
+		if dev == nil {
+			errs = append(errs, errors.Errorf("cannot clean nic %s: bridge %s not found", nic.Ifname, nic.Bridge))
+			continue
+		}
+		scriptPath := s.getNicDownScriptPath(nic)
+		out, err := procutils.NewRemoteCommandAsFarAsPossible("bash", scriptPath).Output()
+		if err != nil {
+			errs = append(errs, errors.Wrapf(err, "run nic down script %s: %s", scriptPath, out))
+		}
+	}
+	return errors.NewAggregate(errs)
 }
 
 func (s *SKVMGuestInstance) ForceStop() bool {
