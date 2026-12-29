@@ -107,9 +107,9 @@ func CleanHiddenPorts(brname string) {
 		return
 	}
 	for _, row := range rows {
-		name := ovsDBValueString(row, "name")
-		interfaceType := ovsDBValueString(row, "type")
-		interfaceError := ovsDBValueString(row, "error")
+		name := ovsDBRowValueString(row, 0)
+		interfaceType := ovsDBRowValueString(row, 1)
+		interfaceError := ovsDBRowValueString(row, 2)
 		log.Errorf("remove OVS interface %s %s %s", name, interfaceType, interfaceError)
 
 		nameOK := name != ""
@@ -123,14 +123,17 @@ func CleanHiddenPorts(brname string) {
 	}
 }
 
-func ovsDBValueString(row jsonutils.JSONObject, column string) string {
-	value, err := row.Get(column)
+func ovsDBRowValueString(row jsonutils.JSONObject, index int) string {
+	value, err := row.GetAt(index)
 	if err != nil {
 		return ""
 	}
 	if set, ok := value.(*jsonutils.JSONArray); ok && set.Length() == 2 {
 		value, err = set.GetAt(1)
 		if err != nil {
+			return ""
+		}
+		if _, ok := value.(*jsonutils.JSONArray); ok {
 			return ""
 		}
 	}
