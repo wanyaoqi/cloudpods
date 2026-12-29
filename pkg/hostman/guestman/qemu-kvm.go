@@ -2165,7 +2165,7 @@ func (s *SKVMGuestInstance) CleanDirtyGuest(ctx context.Context) error {
 		time.Sleep(time.Second * 1)
 	}
 	if err := s.cleanupGuestNics(); err != nil {
-		return err
+		log.Errorf("failed to clean guest nics before deleting dirty guest %s: %v", s.GetName(), err)
 	}
 	return s.Delete(ctx, false, true)
 }
@@ -2176,7 +2176,7 @@ func (s *SKVMGuestInstance) StartDelete(ctx context.Context, migrated bool) erro
 		time.Sleep(time.Second * 1)
 	}
 	if err := s.cleanupGuestNics(); err != nil {
-		return err
+		log.Errorf("failed to clean guest nics before deleting guest %s: %v", s.GetName(), err)
 	}
 	return s.Delete(ctx, migrated, false)
 }
@@ -2187,7 +2187,16 @@ func (s *SKVMGuestInstance) cleanupGuestNics() error {
 	for _, nic := range s.Desc.Nics {
 		dev := s.manager.GetHost().GetBridgeDev(nic.Bridge)
 		if dev == nil {
-			errs = append(errs, errors.Errorf("cannot clean nic %s: bridge %s not found", nic.Ifname, nic.Bridge))
+			bridge := nic.Bridge
+			if nic.Vpc.Provider == api.VPC_PROVIDER_OVN {
+				bridge = options.HostOptions.OvnIntegrationBridge
+			}
+			out, err := procutils.NewRemoteCommandAsFarAsPossible(
+				"ovs-vsctl", "--", "--if-exists", "del-port", bridge, nic.Ifname,
+			).Output()
+			if err != nil {
+				errs = append(errs, errors.Wrapf(err, "remove nic %s from bridge %s: %s", nic.Ifname, bridge, out))
+			}
 			continue
 		}
 		scriptPath := s.getNicDownScriptPath(nic)
