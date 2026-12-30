@@ -3093,8 +3093,8 @@ func (s *SBaremetalServer) DoPartitionDisk(tool *disktool.SSHPartitionTool, term
 	rootDisk := tool.GetRootDisk()
 	log.Infof("root disk name %s", rootDisk.GetDevName())
 	if len(rootImageId) > 0 {
-		rootDiskObj := disks[0]
-		rootSize, _ := rootDiskObj.Int("size")
+		//rootDiskObj := disks[0]
+		//rootSize, _ := rootDiskObj.Int("size")
 		err = s.doCreateRoot(term, rootDisk.GetDevName(), disableImageCache)
 		if err != nil {
 			return rootDisk, nil, errors.Wrap(err, "Failed to create root")
@@ -3104,10 +3104,10 @@ func (s *SBaremetalServer) DoPartitionDisk(tool *disktool.SSHPartitionTool, term
 		if len(parts) == 0 {
 			return rootDisk, nil, errors.Error("Root disk create failed, no partitions")
 		}
-		log.Infof("Resize root to %d MB", rootSize)
-		if err := tool.ResizePartition(0, rootSize); err != nil {
-			return rootDisk, nil, errors.Wrapf(err, "Fail to resize root to %d", rootSize)
-		}
+		//log.Infof("Resize root to %d MB", rootSize)
+		//if err := tool.ResizePartition(0, rootSize); err != nil {
+		//	return rootDisk, nil, errors.Wrapf(err, "Fail to resize root to %d", rootSize)
+		//}
 		diskOffset = 1
 	} else {
 		tool.RetrievePartitionInfo()
